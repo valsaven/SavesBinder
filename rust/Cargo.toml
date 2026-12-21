@@ -4,6 +4,9 @@ version = "2.0.0"
 edition = "2021"
 description = "Rust and Rune port of SavesBinder"
 
+[build-dependencies]
+winres = "0.1"
+
 [dependencies]
 anyhow = "1"
 rune = { git = "https://github.com/anomalyco/rune", rev = "ff611433f2dd67b660a38bca3655eb675038581e", features = ["native-file-dialog"] }

@@ -1,3 +1,4 @@
+#![cfg_attr(windows, windows_subsystem = "windows")]
 //! Rune desktop UI for the Rust SavesBinder port.
 
 use std::path::{Path, PathBuf};
@@ -31,7 +32,7 @@ fn main() {
     let (initial_width, initial_height) = window_size(&settings);
     let title = format!("Val's Saves Binder v{}", env!("CARGO_PKG_VERSION"));
     let spec = AppSpec::<AppState> {
-        poll: Some(status_poll),
+        poll: Some(app_poll),
         ..AppSpec::new(
             title,
             (initial_width, initial_height),
@@ -61,7 +62,12 @@ fn main() {
         .on_window_geometry(|state, geometry, _| {
             state.maximized = geometry.maximized || geometry.full_screen;
             if geometry.has_output && !state.maximized {
-                refresh_window_bounds(state);
+                state.window_scale = geometry.scale_factor.max(0.01);
+                let scale = state.window_scale as f32;
+                state.window_width_value = (geometry.physical_size.0 as f32 / scale).round() as i32;
+                state.window_height_value =
+                    (geometry.physical_size.1 as f32 / scale).round() as i32;
+                refresh_window_position(state);
                 return true;
             }
             false
@@ -140,7 +146,7 @@ fn startup_position(
     )
 }
 
-fn refresh_window_bounds(state: &mut AppState) -> bool {
+fn refresh_window_position(state: &mut AppState) -> bool {
     #[cfg(windows)]
     {
         use windows_sys::Win32::Foundation::RECT;
@@ -160,8 +166,6 @@ fn refresh_window_bounds(state: &mut AppState) -> bool {
         if ok != 0 && rect.right > rect.left && rect.bottom > rect.top {
             state.window_x = rect.left;
             state.window_y = rect.top;
-            state.window_width_value = rect.right - rect.left;
-            state.window_height_value = rect.bottom - rect.top;
             return true;
         }
     }
@@ -173,12 +177,14 @@ fn refresh_window_bounds(state: &mut AppState) -> bool {
 }
 
 fn save_settings(state: &mut AppState, _: &mut Tx) {
-    refresh_window_bounds(state);
+    refresh_window_position(state);
     let settings = state.current_settings();
     let _ = settings.save(&state.settings_path);
 }
 
-fn status_poll(state: &mut AppState, now: f64, tx: &mut Tx) -> bool {
+fn app_poll(state: &mut AppState, now: f64, tx: &mut Tx) -> bool {
+    let mut changed = sanitize_numeric_field(&mut state.window_width);
+    changed |= sanitize_numeric_field(&mut state.window_height);
     if state.status.as_ref() != state.status_tracked.as_ref() {
         state.status_tracked = state.status.clone();
         state.status_fading = false;
@@ -190,7 +196,7 @@ fn status_poll(state: &mut AppState, now: f64, tx: &mut Tx) -> bool {
         return true;
     }
     if state.status.is_none() {
-        return false;
+        return changed;
     }
     if now >= state.status_deadline {
         state.status = None;
@@ -207,7 +213,21 @@ fn status_poll(state: &mut AppState, now: f64, tx: &mut Tx) -> bool {
         );
         return true;
     }
-    false
+    changed
+}
+
+fn sanitize_numeric_field(edit: &mut TextEdit) -> bool {
+    let sanitized: String = edit
+        .text
+        .chars()
+        .filter(|character| character.is_ascii_digit())
+        .take(5)
+        .collect();
+    if sanitized == edit.text {
+        return false;
+    }
+    edit.replace_text(sanitized);
+    true
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -263,6 +283,7 @@ struct AppState {
     window_y: i32,
     window_width_value: i32,
     window_height_value: i32,
+    window_scale: f64,
     hwnd: Option<isize>,
     app_handle: Option<AppHandle<AppState>>,
 }
@@ -292,6 +313,7 @@ impl Default for AppState {
             window_y: 0,
             window_width_value: DEFAULT_WIDTH,
             window_height_value: DEFAULT_HEIGHT,
+            window_scale: 1.0,
             hwnd: None,
             app_handle: None,
         }
@@ -796,10 +818,9 @@ fn action_button(
 }
 
 fn settings_panel(state: &AppState, dark: bool, theme: tok::Theme) -> El {
-    let language = if state.language == Language::Ru {
-        "English"
-    } else {
-        "Русский"
+    let language = match state.language {
+        Language::Ru => "Русский",
+        Language::En => "English",
     };
     let position = if state.center_on_startup {
         i18n::get(state.language, "settings_position_center")
@@ -1143,11 +1164,12 @@ fn text_field(
         .label(label)
         .single_line()
         .font(font)
-        .fill(theme.control_track);
+        .fill(theme.control_track)
+        .padding(8.0);
     if width > 0.0 {
-        input.w(width).h(30.0)
+        input.w(width).h(34.0)
     } else {
-        input.grow(1.0).h(30.0)
+        input.grow(1.0).h(34.0)
     }
 }
 
