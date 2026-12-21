@@ -1,13 +1,15 @@
 //! Rune desktop UI for the Rust SavesBinder port.
 
 use std::path::{Path, PathBuf};
+use std::time::Duration;
 
 use anyhow::Result;
 use rune::tok::{self, type_};
 use rune::{
     col, el, row, text, App, AppHandle, AppSpec, Color, Cx, El, FileDialogOptions, MessageDialog,
-    ScrollSpec, TextEdit, TextStyle, Tx,
+    ScrollSpec, TextEdit, TextStyle, Tx, WakeKey,
 };
+use rune_kit::{Kit, ScrollBar, ScrollBarStyle, Toast, ToastRegion};
 
 use savesbinder::database::{LinkDatabase, SaveItem};
 use savesbinder::i18n::Language;
@@ -18,6 +20,9 @@ const DEFAULT_WIDTH: i32 = 820;
 const DEFAULT_HEIGHT: i32 = 680;
 const MIN_WIDTH: i32 = 360;
 const MIN_HEIGHT: i32 = 360;
+const STATUS_DURATION_SECS: f64 = 5.0;
+const STATUS_FADE_SECS: f64 = 0.4;
+const STATUS_WAKE: WakeKey = WakeKey::new(1);
 
 fn main() {
     let settings_path = savesbinder::settings::settings_file_path()
@@ -25,12 +30,15 @@ fn main() {
     let settings = AppSettings::load_or_default(&settings_path);
     let (initial_width, initial_height) = window_size(&settings);
     let title = format!("Val's Saves Binder v{}", env!("CARGO_PKG_VERSION"));
-    let spec = AppSpec::new(
-        title,
-        (initial_width, initial_height),
-        AppState::default,
-        view,
-    );
+    let spec = AppSpec::<AppState> {
+        poll: Some(status_poll),
+        ..AppSpec::new(
+            title,
+            (initial_width, initial_height),
+            AppState::default,
+            view,
+        )
+    };
     let mut app = App::new(spec).maximized(settings.is_maximized);
     let startup_handle = app.handle();
     let window_handle = app.handle();
@@ -170,6 +178,38 @@ fn save_settings(state: &mut AppState, _: &mut Tx) {
     let _ = settings.save(&state.settings_path);
 }
 
+fn status_poll(state: &mut AppState, now: f64, tx: &mut Tx) -> bool {
+    if state.status.as_ref() != state.status_tracked.as_ref() {
+        state.status_tracked = state.status.clone();
+        state.status_fading = false;
+        state.status_deadline = now + STATUS_DURATION_SECS;
+        tx.wake_after_key(
+            STATUS_WAKE,
+            Duration::from_secs_f64(STATUS_DURATION_SECS - STATUS_FADE_SECS),
+        );
+        return true;
+    }
+    if state.status.is_none() {
+        return false;
+    }
+    if now >= state.status_deadline {
+        state.status = None;
+        state.status_tracked = None;
+        state.status_fading = false;
+        tx.cancel_wake(STATUS_WAKE);
+        return true;
+    }
+    if !state.status_fading && now >= state.status_deadline - STATUS_FADE_SECS {
+        state.status_fading = true;
+        tx.wake_after_key(
+            STATUS_WAKE,
+            Duration::from_secs_f64((state.status_deadline - now).max(0.0)),
+        );
+        return true;
+    }
+    false
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum ItemJob {
     Restore,
@@ -215,6 +255,9 @@ struct AppState {
     maximized: bool,
     busy: Option<String>,
     status: Option<Status>,
+    status_tracked: Option<Status>,
+    status_deadline: f64,
+    status_fading: bool,
     settings_path: PathBuf,
     window_x: i32,
     window_y: i32,
@@ -241,6 +284,9 @@ impl Default for AppState {
             maximized: false,
             busy: None,
             status: None,
+            status_tracked: None,
+            status_deadline: 0.0,
+            status_fading: false,
             settings_path: PathBuf::from("settings.json"),
             window_x: 0,
             window_y: 0,
@@ -514,9 +560,10 @@ fn format_conflicts(language: Language, conflicts: &[SaveItem]) -> Vec<String> {
 fn view(state: &AppState, cx: &mut Cx<AppState>) -> El {
     let dark = cx.system_dark();
     let theme = tok::theme(dark);
+    let kit = Kit::neutral(dark);
     let mut root = col().key("root").w_full().h_full().fill(theme.bg);
 
-    root = root.child(save_list(state, dark, theme));
+    root = root.child(save_list(state, dark, theme, &kit));
     if state.settings_open {
         root = root.child(settings_panel(state, dark, theme));
     }
@@ -537,10 +584,40 @@ fn view(state: &AppState, cx: &mut Cx<AppState>) -> El {
                 ),
         );
     }
-    root
+
+    let mut overlays: Vec<El> = Vec::new();
+    if let Some(status) = state.status.as_ref() {
+        let (title, message) = match status {
+            Status::Success(message) => (i18n::get(state.language, "success_title"), message),
+            Status::Error(message) => (i18n::get(state.language, "error_title"), message),
+        };
+        let toast = Toast::new("status", title)
+            .description(message.clone())
+            .role(if matches!(status, Status::Error(_)) {
+                "alert"
+            } else {
+                "status"
+            })
+            .width(360.0)
+            .on_close(|state: &mut AppState| {
+                state.status = None;
+                state.status_tracked = None;
+            });
+        let region = ToastRegion::new().toast(toast.build(&kit)).build(&kit);
+        let region = if state.status_fading {
+            region.opacity(0.0).motion(tok::motion::CALM)
+        } else {
+            region
+        };
+        overlays.push(region);
+    }
+    rune_kit::root(root, overlays)
 }
 
-fn save_list(state: &AppState, dark: bool, theme: tok::Theme) -> El {
+fn save_list(state: &AppState, dark: bool, theme: tok::Theme, _kit: &Kit) -> El {
+    let scroll_style = ScrollBarStyle::native(theme.text_secondary, theme.text)
+        .inside()
+        .always_visible();
     let mut list = col()
         .key("saves-list")
         .w_full()
@@ -548,6 +625,7 @@ fn save_list(state: &AppState, dark: bool, theme: tok::Theme) -> El {
         .min_h(0.0)
         .scroll(ScrollSpec::default())
         .px(16.0)
+        .py(16.0)
         .gap(10.0);
     let items = state.filtered_saves();
     if items.is_empty() {
@@ -564,7 +642,7 @@ fn save_list(state: &AppState, dark: bool, theme: tok::Theme) -> El {
         .w_full()
         .grow(1.0)
         .min_h(0.0)
-        .child(list)
+        .child(list.scroll_bar_styled(scroll_style))
 }
 
 fn save_item_row(
@@ -583,6 +661,7 @@ fn save_item_row(
         i18n::get(state.language, "btn_restore"),
         tok::accent(0, dark),
         Color::WHITE,
+        i18n::get(state.language, "hint_restore"),
         move |state: &mut AppState, tx: &mut Tx| {
             let item = restore_item.clone();
             if !state.confirm("confirm_restore_msg", &item.link) {
@@ -606,6 +685,7 @@ fn save_item_row(
         i18n::get(state.language, "btn_unbind"),
         theme.control_off,
         theme.text,
+        i18n::get(state.language, "hint_unbind"),
         move |state: &mut AppState, tx: &mut Tx| {
             let item = unbind_item.clone();
             if !state.confirm("confirm_unbind_msg", &item.link) {
@@ -629,6 +709,7 @@ fn save_item_row(
         i18n::get(state.language, "btn_destroy"),
         Color::srgb_u8(220, 53, 69),
         Color::WHITE,
+        i18n::get(state.language, "hint_destroy"),
         move |state: &mut AppState, tx: &mut Tx| {
             let item = destroy_item.clone();
             if !state.confirm("confirm_destroy_msg", &item.link) {
@@ -690,10 +771,12 @@ fn action_button(
     label: String,
     fill: Color,
     ink: Color,
+    hint: String,
     handler: impl Fn(&mut AppState, &mut Tx) + 'static,
 ) -> El {
     let label_text = label.clone();
-    el().key(key)
+    let button = el()
+        .key(key)
         .role("button")
         .label(label)
         .focusable(true)
@@ -704,7 +787,12 @@ fn action_button(
         .radius(6.0)
         .fill(fill)
         .child(text(label_text).font(type_::LABEL).color(ink))
-        .on_press(handler)
+        .on_press(handler);
+    if hint.is_empty() {
+        button
+    } else {
+        button.help(hint)
+    }
 }
 
 fn settings_panel(state: &AppState, dark: bool, theme: tok::Theme) -> El {
@@ -737,6 +825,7 @@ fn settings_panel(state: &AppState, dark: bool, theme: tok::Theme) -> El {
             language.to_owned(),
             theme.control_off,
             theme.text,
+            String::new(),
             |state: &mut AppState, _| {
                 state.language = match state.language {
                     Language::Ru => Language::En,
@@ -750,6 +839,7 @@ fn settings_panel(state: &AppState, dark: bool, theme: tok::Theme) -> El {
             position.to_owned(),
             theme.control_off,
             theme.text,
+            String::new(),
             |state: &mut AppState, _| state.center_on_startup = !state.center_on_startup,
         ))
         .child(
@@ -761,7 +851,7 @@ fn settings_panel(state: &AppState, dark: bool, theme: tok::Theme) -> El {
             state,
             theme,
             "window-width",
-            "window_width",
+            "window-width",
             i18n::get(state.language, "settings_width"),
             type_::BODY,
             86.0,
@@ -770,7 +860,7 @@ fn settings_panel(state: &AppState, dark: bool, theme: tok::Theme) -> El {
             state,
             theme,
             "window-height",
-            "window_height",
+            "window-height",
             i18n::get(state.language, "settings_height"),
             type_::BODY,
             86.0,
@@ -781,6 +871,7 @@ fn settings_panel(state: &AppState, dark: bool, theme: tok::Theme) -> El {
             i18n::get(state.language, "apply"),
             tok::accent(0, dark),
             Color::WHITE,
+            String::new(),
             apply_window_size,
         ))
 }
@@ -805,9 +896,6 @@ fn bottom_panel(state: &AppState, dark: bool, theme: tok::Theme) -> El {
         .px(16.0)
         .py(12.0)
         .gap(8.0);
-    if let Some(status) = state.status.as_ref() {
-        panel = panel.child(status_panel(state, status, theme));
-    }
     panel = panel
         .child(input_row(
             state,
@@ -856,6 +944,7 @@ fn bottom_panel(state: &AppState, dark: bool, theme: tok::Theme) -> El {
                     i18n::get(state.language, "btn_bind"),
                     tok::accent(0, dark),
                     Color::WHITE,
+                    String::new(),
                     |state: &mut AppState, _| start_bind(state),
                 ))
                 .child(action_button(
@@ -864,6 +953,7 @@ fn bottom_panel(state: &AppState, dark: bool, theme: tok::Theme) -> El {
                     i18n::get(state.language, "btn_verify"),
                     theme.control_off,
                     theme.text,
+                    String::new(),
                     |state: &mut AppState, _| state.verify(),
                 ))
                 .child(
@@ -924,6 +1014,7 @@ fn bottom_panel(state: &AppState, dark: bool, theme: tok::Theme) -> El {
                                 .font(type_::LABEL)
                                 .color(theme.text),
                         )
+                        .help(i18n::get(state.language, "settings_tooltip"))
                         .on_press(|state: &mut AppState| {
                             state.settings_open = !state.settings_open
                         }),
@@ -1012,6 +1103,7 @@ fn input_row(
             i18n::get(state.language, "browse"),
             theme.control_off,
             theme.text,
+            String::new(),
             move |state: &mut AppState, tx: &mut Tx| match field_key.as_str() {
                 "db-file" => pick_database(state, tx),
                 "storage" => pick_folder(state, tx, "storage"),
@@ -1061,38 +1153,6 @@ fn text_field(
 
 fn text_input(edit: &TextEdit) -> El {
     rune::text_input(edit, type_::BODY)
-}
-
-fn status_panel(state: &AppState, status: &Status, theme: tok::Theme) -> El {
-    let (title, message, fill) = match status {
-        Status::Success(message) => (
-            i18n::get(state.language, "success_title"),
-            message.clone(),
-            Color::srgb_u8(34, 139, 84).alpha(0.22),
-        ),
-        Status::Error(message) => (
-            i18n::get(state.language, "error_title"),
-            message.clone(),
-            Color::srgb_u8(220, 53, 69).alpha(0.22),
-        ),
-    };
-    el().key("status")
-        .w_full()
-        .radius(8.0)
-        .fill(fill)
-        .px(12.0)
-        .h(52.0)
-        .child(
-            col()
-                .gap(2.0)
-                .child(text(title).font(type_::SECTION).color(theme.text))
-                .child(
-                    text(message)
-                        .font(type_::LABEL)
-                        .color(theme.text_secondary)
-                        .truncate(),
-                ),
-        )
 }
 
 fn pick_database(state: &mut AppState, tx: &mut Tx) {
