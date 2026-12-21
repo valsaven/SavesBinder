@@ -1,61 +1,7 @@
-# Visual Studio and .NET
-.vs/
-*.suo
-*.user
-*.userosscache
-*.sln.docstates
-*.userprefs
-
-# Build results
-[Dd]ebug/
-[Rr]elease/
-x64/
-x86/
-ARM64/
-bld/
-[Bb]in/
-[Oo]bj/
-[Ll]og/
-[Ll]ogs/
-
-# Generated files
-Generated\ Files/
-*.cache
-*.g.cs
-*.g.i.cs
-*.assemblyinfo.cs
-
-# MSIX / Windows App SDK packaging
-*.msix
-*.msixbundle
-*.appx
-*.appxbundle
-*.appxupload
-AppPackages/
-BundleArtifacts/
-packaging/layout/
-Package.StoreAssociation.xml
-_pkginfo.txt
-
-# Certificates
-*.pfx
-*.p12
-*.cer
-
-# Test results
-[Tt]est[Rr]esult*/
-[Bb]uild[Ll]og.*
-*.trx
-
-# NuGet
-*.nupkg
-*.snupkg
-**/packages/*
-!**/packages/build/
-
-# Rider / JetBrains
-.idea/
-*.sln.iml
+# Rust
+/target/
+/settings.json
+*.rs.bk
 
 # OS junk
 Thumbs.db
