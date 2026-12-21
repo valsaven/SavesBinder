@@ -26,6 +26,7 @@ const STATUS_FADE_SECS: f64 = 0.4;
 const STATUS_WAKE: WakeKey = WakeKey::new(1);
 
 fn main() {
+    rune::set_app_icon_resource(1);
     let settings_path = savesbinder::settings::settings_file_path()
         .unwrap_or_else(|_| PathBuf::from("settings.json"));
     let settings = AppSettings::load_or_default(&settings_path);
@@ -943,7 +944,7 @@ fn bottom_panel(state: &AppState, dark: bool, theme: tok::Theme) -> El {
             i18n::get(state.language, "lbl_storage"),
             "storage",
             i18n::get(state.language, "storage_placeholder"),
-            false,
+            true,
         ))
         .child(input_row(
             state,
@@ -952,7 +953,7 @@ fn bottom_panel(state: &AppState, dark: bool, theme: tok::Theme) -> El {
             i18n::get(state.language, "lbl_saves_path"),
             "saves-path",
             i18n::get(state.language, "saves_placeholder"),
-            false,
+            true,
         ))
         .child(
             row()
