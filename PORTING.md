@@ -1,29 +1,34 @@
-# SavesBinder Rust/Rune port
+# SavesBinder Rust/Rune
 
-This directory contains the Rust and Rune port. The original C#/WinUI project remains in the repository root and is unchanged.
+This repository contains the Rust and Rune implementation. The C#/WinUI implementation has been removed.
 
-Rune is pre-release, so `Cargo.toml` pins the exact `dev` revision used for this port.
+Rune is pre-release, so `Cargo.toml` pins the exact `dev` revision used by this version.
 
 ## Build and run
 
+Run these commands from the repository root:
+
 ```powershell
-cd rust
 cargo run
 cargo test
 cargo clippy --all-targets --all-features -- -D warnings
+cargo build --release
 ```
 
-## API mapping
+The release executable is `target\release\savesbinder.exe`.
 
-| C# | Rust |
-|---|---|
-| `LinkDatabase`, `SaveItem` | `savesbinder::database` |
-| `AppSettings` | `savesbinder::settings::AppSettings` |
-| `LangManager` / `TranslateConverter` | `savesbinder::i18n` and Rune views |
-| `FileOperations` | `savesbinder::fsops` |
-| `Junction` | `savesbinder::junction` |
-| `MainWindow` operations | `savesbinder::operations` |
-| WinUI window, pickers, dialogs, overlays | `src/main.rs` using Rune |
+## Architecture
+
+| Area                                        | Rust                                    |
+| ------------------------------------------- | --------------------------------------- |
+| Database                                    | `src/database.rs`                       |
+| Settings                                    | `src/settings.rs`                       |
+| Localization                                | `src/i18n.rs` and Rune views            |
+| Filesystem operations                       | `src/fsops.rs`                          |
+| NTFS junctions                              | `src/junction.rs`                       |
+| Bind/Verify/Restore/Unbind/Destroy          | `src/operations.rs`                     |
+| Rune UI, dialogs, overlays and window state | `src/main.rs`                           |
+| Windows icon resource                       | `build.rs` and `Assets/floppy-icon.ico` |
 
 ## Behavioral compatibility
 
@@ -39,14 +44,12 @@ Preserved:
 
 Deliberate differences:
 
-- A corrupt existing database now fails the bind operation instead of being silently replaced; a missing database is still created.
+- A corrupt existing database fails the bind operation instead of being silently replaced; a missing database is still created.
 - Paths are normalized lexically, collapsing `.` and `..` without resolving junction targets.
 - The UI is a functional Rune reconstruction, not a pixel-identical WinUI clone.
 - Window geometry is sampled through Rune and Win32 `GetWindowRect`; DPI scaling may produce small differences from the WinUI implementation.
 
 ## Tests
-
-The original project had no automated tests, so the port uses characterization tests:
 
 - `src/database.rs`: case-insensitive fields, null entries, missing/null links.
 - `src/settings.rs`: defaults and PascalCase JSON.

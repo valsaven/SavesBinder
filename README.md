@@ -1,15 +1,16 @@
 # SavesBinder
 
+**Version 3.0.0**
+
 [![Platform](https://img.shields.io/badge/Platform-Windows%2010%2F11-blue.svg)](https://www.microsoft.com/windows)
-[![.NET](https://img.shields.io/badge/.NET-8.0-purple.svg)](https://dotnet.microsoft.com/)
-[![Windows App SDK](https://img.shields.io/badge/Windows%20App%20SDK-2.5-blue.svg)](https://learn.microsoft.com/windows/apps/windows-app-sdk/)
+[![Rust](https://img.shields.io/badge/Rust-1.0-orange.svg)](https://www.rust-lang.org/)
 [![License](https://img.shields.io/badge/License-MIT-green.svg)](LICENSE)
 
 A lightweight Windows tool to centralize your game saves using NTFS directory junctions.
 
-Move your saves to a single, safe location while keeping the original paths fully functional. Built with C#, WinUI 3 and Windows App SDK.
+Move your saves to a single, safe location while keeping the original paths fully functional. Built with Rust and Rune.
 
-*Created by a gamer, for gamers :3*
+_Created by a gamer, for gamers :3_
 
 ## Why SavesBinder?
 
@@ -21,12 +22,12 @@ Games scatter save files all over the place: `Documents`, `AppData\Roaming`, `Ap
 
 - **Easy binding** – Move a game's save folder to your central storage and leave a working junction in its place.
 - **Centralized storage** – Keep all your saves in one dedicated directory.
-- **Broken link detection** – Use "Verify & Restore Broken Links" to quickly repair junctions after reinstalling Windows or changing drives.
-- **Native NTFS junctions** – Uses Windows directory junctions (`mklink /J`). No admin rights required.
-- **Portable** – Put the entire app folder anywhere and run `SavesBinder.exe`. Settings are stored in `settings.json` next to it.
-- **Safe by design** – Built-in confirmations, path validation, nesting checks, disk space checks and rollback on failure.
+- **Broken link detection** – Use **Verify & Restore Broken Links** to repair junctions after reinstalling Windows or changing drives.
+- **Native NTFS junctions** – No administrator rights required.
+- **Portable** – Put the entire app folder anywhere and run `savesbinder.exe`. Settings are stored in `settings.json` next to it.
+- **Safe by design** – Confirmations, path validation, nesting checks, disk space checks and rollback on failure.
 - **Bilingual UI** – Russian and English.
-- **Clean WinUI 3 interface** – Modern, minimal and easy to use.
+- **Rune interface** – A native Rust desktop UI with taskbar icon support.
 
 ## How It Works
 
@@ -40,42 +41,30 @@ Games scatter save files all over the place: `Documents`, `AppData\Roaming`, `Ap
 2. Click **Bind**. SavesBinder moves the folder to storage and creates a junction at the original location.
 3. The game works as before. Your saves are now in one place.
 
+The database uses the compatible format `{ "links": [ { "target": "...", "link": "..." } ] }`.
+
 ## Requirements
 
 - **Windows 10 22H2 / Windows 11**
 - **NTFS** formatted drives
-- **[.NET 8 Desktop Runtime](https://dotnet.microsoft.com/download/dotnet/8.0)** (if not present)
-- **[Windows App Runtime 2.5](https://learn.microsoft.com/windows/apps/windows-app-sdk/downloads)** (if not present)
+- **Rust toolchain** to build from source
 
-## Download & Usage
+## Build and run
 
-### Pre-built (recommended)
-
-1. Go to the [Releases](https://github.com/valsaven/SavesBinder/releases) page.
-2. Download the latest `.zip` archive (portable folder).
-3. Extract it anywhere (e.g. `D:\Tools\SavesBinder\`).
-4. Run `SavesBinder.exe`.
-
-### Build from source
-
-Prerequisites:
-- [Visual Studio 2022](https://visualstudio.microsoft.com/) with **.NET Desktop Development** and **Windows App SDK** workloads
-- Or CLI with `dotnet` SDK
-
-```bash
+```powershell
 git clone https://github.com/valsaven/SavesBinder.git
 cd SavesBinder
-dotnet restore
-dotnet build SavesBinder.csproj -p:Platform=x64
+cargo build --release
 ```
 
-To create a portable publish:
+Run `target\release\savesbinder.exe`.
 
-```bash
-dotnet publish SavesBinder.csproj -c Release -p:Platform=x64
+## Tests and checks
+
+```powershell
+cargo test
+cargo clippy --all-targets --all-features -- -D warnings
 ```
-
-The output will be in `bin\Release\net8.0-windows10.0.19041.0\win-x64\publish\`.
 
 ## Important Notes
 
