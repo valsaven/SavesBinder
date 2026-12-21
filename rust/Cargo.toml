@@ -1,0 +1,25 @@
+[package]
+name = "savesbinder"
+version = "2.0.0"
+edition = "2021"
+description = "Rust and Rune port of SavesBinder"
+
+[dependencies]
+anyhow = "1"
+rune = { git = "https://github.com/anomalyco/rune", rev = "ff611433f2dd67b660a38bca3655eb675038581e" }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.59", features = [
+    "Win32_Foundation",
+    "Win32_Globalization",
+    "Win32_Security",
+    "Win32_Storage_FileSystem",
+    "Win32_System_IO",
+    "Win32_UI_WindowsAndMessaging",
+] }
+
+[profile.release]
+strip = true
+lto = "thin"

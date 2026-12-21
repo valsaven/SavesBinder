@@ -63,3 +63,7 @@ ehthumbs.db
 Desktop.ini
 $RECYCLE.BIN/
 .DS_Store
+
+# Rust port
+/rust/target/
+/rust/settings.json
