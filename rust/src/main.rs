@@ -762,6 +762,7 @@ fn settings_panel(state: &AppState, dark: bool, theme: tok::Theme) -> El {
             theme,
             "window-width",
             "window_width",
+            i18n::get(state.language, "settings_width"),
             type_::BODY,
             86.0,
         ))
@@ -770,6 +771,7 @@ fn settings_panel(state: &AppState, dark: bool, theme: tok::Theme) -> El {
             theme,
             "window-height",
             "window_height",
+            i18n::get(state.language, "settings_height"),
             type_::BODY,
             86.0,
         ))
@@ -882,13 +884,19 @@ fn bottom_panel(state: &AppState, dark: bool, theme: tok::Theme) -> El {
                                 .child(
                                     el().key("confirm-box")
                                         .size(14.0, 14.0)
+                                        .center()
                                         .radius(3.0)
                                         .fill(if state.confirm_actions {
                                             tok::accent(0, dark)
                                         } else {
                                             Color::TRANSPARENT
                                         })
-                                        .border(1.0, theme.text_secondary),
+                                        .border(1.0, theme.text_secondary)
+                                        .child(
+                                            text(if state.confirm_actions { "✓" } else { "" })
+                                                .font(TextStyle::new(10.0, 700.0))
+                                                .color(Color::WHITE),
+                                        ),
                                 )
                                 .child(
                                     text(i18n::get(state.language, "check_confirm"))
@@ -967,6 +975,7 @@ fn input_row(
     browse: bool,
 ) -> El {
     let field_key = field_key.to_owned();
+    let input_label = label.clone();
     let mut row = row()
         .key(format!("{field_key}-row"))
         .w_full()
@@ -976,11 +985,20 @@ fn input_row(
             text(label)
                 .font(type_::LABEL)
                 .color(theme.text_secondary)
-                .w(130.0),
+                .w(130.0)
+                .h(16.0),
         )
         .child({
-            let field = text_field(state, theme, &field_key, &field_key, type_::BODY, 0.0)
-                .placeholder(placeholder, theme.text_secondary);
+            let field = text_field(
+                state,
+                theme,
+                &field_key,
+                &field_key,
+                input_label,
+                type_::BODY,
+                0.0,
+            )
+            .placeholder(placeholder, theme.text_secondary);
             if field_key == "db-file" {
                 field.on_submit(submit_db_field)
             } else {
@@ -1010,20 +1028,27 @@ fn text_field(
     theme: tok::Theme,
     key: &str,
     field: &str,
+    label: String,
     font: TextStyle,
     width: f32,
 ) -> El {
     let input = match field {
-        "db-file" => text_input(&state.db_file),
-        "storage" => text_input(&state.storage),
-        "saves-path" => text_input(&state.saves_path),
-        "search" => text_input(&state.search),
-        "window-width" => text_input(&state.window_width),
-        "window-height" => text_input(&state.window_height),
-        _ => text_input(&state.search),
+        "db-file" => text_input(&state.db_file).on_edit(|state: &mut AppState| &mut state.db_file),
+        "storage" => text_input(&state.storage).on_edit(|state: &mut AppState| &mut state.storage),
+        "saves-path" => {
+            text_input(&state.saves_path).on_edit(|state: &mut AppState| &mut state.saves_path)
+        }
+        "search" => text_input(&state.search).on_edit(|state: &mut AppState| &mut state.search),
+        "window-width" => {
+            text_input(&state.window_width).on_edit(|state: &mut AppState| &mut state.window_width)
+        }
+        "window-height" => text_input(&state.window_height)
+            .on_edit(|state: &mut AppState| &mut state.window_height),
+        _ => text_input(&state.search).on_edit(|state: &mut AppState| &mut state.search),
     };
     let input = input
         .key(key)
+        .label(label)
         .single_line()
         .font(font)
         .fill(theme.control_track);

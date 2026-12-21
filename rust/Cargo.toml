@@ -6,7 +6,7 @@ description = "Rust and Rune port of SavesBinder"
 
 [dependencies]
 anyhow = "1"
-rune = { git = "https://github.com/anomalyco/rune", rev = "ff611433f2dd67b660a38bca3655eb675038581e" }
+rune = { git = "https://github.com/anomalyco/rune", rev = "ff611433f2dd67b660a38bca3655eb675038581e", features = ["native-file-dialog"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 
