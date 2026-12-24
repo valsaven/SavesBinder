@@ -1,0 +1,327 @@
+namespace savesbinder
+
+const LIST_PAD: f32 = 16.0
+const TRACK_W: f32 = 12.0
+
+pub fn draw_app(s: AppState, mut v: ui.View<Msg>) {
+    let t = ui.Theme.dark()
+    let root_st = v.style(ui.Style { bg: .Some(t.bg) })
+    v.stack("root", ui.Box { w: .Fill, h: .Fill, style: root_st }, |mut v| {
+        v.col("body", ui.Box { w: .Fill, h: .Fill }, |mut v| {
+            save_list(s, mut v, t)
+            if s.settings_open { settings_panel(s, mut v, t) }
+            bottom_panel(s, mut v, t)
+        })
+        status_overlay(s, mut v)
+        busy_overlay(s, mut v, ui.tokens.Theme.Dark)
+        confirm_overlay(s, mut v, ui.tokens.Theme.Dark)
+    })
+}
+
+/// Floating tooltip inside the enclosing stack, so it never takes layout space.
+priv fn tip_overlay<Msg>(mut v: ui.View<Msg>, key: str, text: str) {
+    if text == "" { return }
+    ui.kit.tooltip_with(mut v, key, true, text, ui.tokens.Theme.Dark, ui.kit.TooltipConfig { max_width: 220.0 })
+}
+
+priv fn save_list(s: AppState, mut v: ui.View<Msg>, t: ui.Theme) {
+    let items = filtered_saves(s)
+    let row_pitch = ROW_H + ROW_GAP
+    let content_h = if items.len() == 0 { 0.0 } else { items.len().to_f32() * row_pitch - ROW_GAP }
+    let view_h = viewport_height(s)
+    let max_off = (content_h - view_h).max(0.0)
+    let offset = std.num.clamp(s.scroll_offset, 0.0, max_off)
+    // Show the rows intersecting [offset, offset + view_h]; the top spacer shifts
+    // the first visible row so its partial part sits above the clip edge.
+    let first = (offset / row_pitch).to_u64()
+    if first.to_f32() * row_pitch < offset { first += 1 }
+    let top = first.to_f32() * row_pitch - offset
+    let track_h = view_h
+    let thumb_h = if content_h <= view_h { track_h } else { (track_h * view_h / content_h).max(24.0) }
+    let thumb_top = if max_off <= 0.0 {
+        0.0
+    } else {
+        (track_h - thumb_h) * offset / max_off
+    }
+    let track_st = v.style(ui.Style { bg: .Some(t.surface) })
+    let thumb_st = v.style(ui.Style { bg: .Some(t.subtle), radius: 6.0 })
+    v.row("list-area", ui.Box { w: .Fill, h: .Fill }, |mut v| {
+        v.col("list-clip", ui.Box { w: .Fill, h: .Fill, pad: ui.Insets.all(LIST_PAD), style: v.style(ui.Style { clip_children: true }) }, |mut v| {
+            if top > 0.0 {
+                v.spacer("scroll-top", .Fixed(0.0), .Fixed(top))
+            }
+            if items.len() == 0 {
+                v.label(get(s.language, "err_db_path"))
+            }
+            let drawn = top
+            for index in first..items.len() {
+                save_row(s, index, items[index], mut v, t)
+                drawn += row_pitch
+                if drawn > view_h { break }
+            }
+        })
+        v.col("track", ui.Box { w: .Fixed(TRACK_W), h: .Fill, style: track_st }, |mut v| {
+            if thumb_top > 0.0 {
+                v.spacer("thumb-top", .Fixed(0.0), .Fixed(thumb_top))
+            }
+            v.rect("thumb", ui.Box { w: .Fill, h: .Fixed(thumb_h), style: thumb_st })
+        })
+        let dragging = s.scroll_dragging
+        v.on_input({ move e => match e.kind {
+            .Down { .. } => .Send(.ScrollDrag { y: e.y, height: e.rect.h }),
+            .Move => if dragging { .Send(.ScrollDrag { y: e.y, height: e.rect.h }) } else { .Pass },
+            .Up { .. } => .Send(.ScrollEnd),
+            _ => .Pass,
+        } })
+    })
+}
+
+priv fn save_row(s: AppState, index: u64, item: SaveItem, mut v: ui.View<Msg>, t: ui.Theme) {
+    let row_pad = ui.Insets.xy(12.0, 8.0)
+    let row_st = if index % 2 == 0 {
+        v.style(ui.Style { bg: .Some(t.surface), radius: 8.0, pad: row_pad, clip_children: true })
+    } else {
+        v.style(ui.Style { radius: 8.0, pad: row_pad, clip_children: true })
+    }
+    let accent = ui.Color.from_rgb(0x4392F7u32, 1.0)
+    let hover_accent = ui.Color.from_rgb(0x5ba2F7u32, 1.0)
+    let pressed_accent = ui.Color.from_rgb(0x3280E0u32, 1.0)
+    let danger = ui.Color.srgb(220u8, 53u8, 69u8, 1.0)
+    let hover_danger = ui.Color.srgb(235u8, 75u8, 90u8, 1.0)
+    let pressed_danger = ui.Color.srgb(195u8, 40u8, 56u8, 1.0)
+    let white = ui.Color.from_rgb(0xffffffu32, 1.0)
+    let btn_font = ui.Font.aligned(11.5, ui.FACE_MEDIUM, .Center)
+    v.stack("save-${index}", ui.Box { w: .Fill, h: .Fixed(ROW_H) }, |mut v| {
+        let row_id = v.scope_id().child("content")
+        v.row("content", ui.Box { gap: 8.0, w: .Fill, h: .Fill, align: .Center, style: row_st }, |mut v| {
+            let btn_id = v.scope_id()
+            v.col("info", ui.Box { w: .Fill, gap: 2.0 }, |mut v| {
+                v.label(item.target_text())
+                v.label(item.link_text())
+            })
+            let restore_st = v.style(ui.Style {
+                font: btn_font,
+                bg: .Some(accent),
+                hover_bg: .Some(hover_accent),
+                pressed_bg: .Some(pressed_accent),
+                color: .Some(white),
+                radius: 6.0,
+                pad: ui.Insets.xy(8.0, 4.0),
+                focus_for: btn_id.child("restore-${index}"),
+            })
+            v.button_box("restore-${index}", get(s.language, "btn_restore"), .Hug, .Fixed(26.0), restore_st, .Item { action: .Restore, index })
+            let unbind_st = v.style(ui.Style {
+                font: btn_font,
+                bg: .Some(ui.Color.from_rgb(0x303033u32, 1.0)),
+                hover_bg: .Some(ui.Color.from_rgb(0x3B3C40u32, 1.0)),
+                color: .Some(t.text),
+                radius: 6.0,
+                pad: ui.Insets.xy(8.0, 4.0),
+                focus_for: btn_id.child("unbind-${index}"),
+            })
+            v.button_box("unbind-${index}", get(s.language, "btn_unbind"), .Hug, .Fixed(26.0), unbind_st, .Item { action: .Unbind, index })
+            let destroy_st = v.style(ui.Style {
+                font: btn_font,
+                bg: .Some(danger),
+                hover_bg: .Some(hover_danger),
+                pressed_bg: .Some(pressed_danger),
+                color: .Some(white),
+                radius: 6.0,
+                pad: ui.Insets.xy(8.0, 4.0),
+                focus_for: btn_id.child("destroy-${index}"),
+            })
+            v.button_box("destroy-${index}", get(s.language, "btn_destroy"), .Hug, .Fixed(26.0), destroy_st, .Item { action: .Destroy, index })
+        })
+        let tip = if v.is_hovered(row_id.child("restore-${index}")) {
+            get(s.language, "hint_restore")
+        } else if v.is_hovered(row_id.child("unbind-${index}")) {
+            get(s.language, "hint_unbind")
+        } else if v.is_hovered(row_id.child("destroy-${index}")) {
+            get(s.language, "hint_destroy")
+        } else {
+            ""
+        }
+        tip_overlay(mut v, "tip-${index}", tip)
+    })
+}
+
+priv fn settings_panel(s: AppState, mut v: ui.View<Msg>, t: ui.Theme) {
+    let accent = ui.Color.from_rgb(0x4392F7u32, 1.0)
+    let active_st = v.style(ui.Style { bg: .Some(accent), color: .Some(ui.Color.from_rgb(0xffffffu32, 1.0)), radius: 6.0, pad: ui.Insets.xy(10.0, 4.0) })
+    let idle_st = v.style(ui.Style { bg: .Some(t.surface), color: .Some(t.text), radius: 6.0, pad: ui.Insets.xy(10.0, 4.0) })
+    let panel_st = v.style(ui.Style { bg: .Some(t.surface) })
+    v.row("settings", ui.Box { pad: ui.Insets.xy(12.0, 8.0), gap: 10.0, w: .Fill, align: .Center, style: panel_st }, |mut v| {
+        v.label(get(s.language, "settings_title"))
+        v.button_styled("language-ru", "Русский", if s.language is .Ru { active_st } else { idle_st }, .SetLanguage { ru: true })
+        v.button_styled("language-en", "English", if s.language is .En { active_st } else { idle_st }, .SetLanguage { ru: false })
+        ui.kit.checkbox(
+            mut v,
+            "confirm",
+            get(s.language, "check_confirm"),
+            if s.confirm_actions { .Checked } else { .Unchecked },
+            .ToggleConfirm,
+            ui.tokens.Theme.Dark,
+        )
+        v.label(get(s.language, "settings_size"))
+        v.text_field(
+            "width",
+            get(s.language, "settings_width"),
+            s.width_field,
+            ui.FieldSpec { w: .Fixed(70.0) },
+            { move c => Msg.WidthField(move c) },
+        )
+        v.text_field(
+            "height",
+            get(s.language, "settings_height"),
+            s.height_field,
+            ui.FieldSpec { w: .Fixed(70.0) },
+            { move c => Msg.HeightField(move c) },
+        )
+        v.button_styled("apply", get(s.language, "apply"), active_st, .ApplySize)
+        v.button_styled(
+            "position",
+            get(s.language, if s.center_on_startup { "settings_position_center" } else { "settings_position_previous" }),
+            idle_st,
+            .ToggleCenter,
+        )
+    })
+}
+
+priv fn status_overlay(s: AppState, mut v: ui.View<Msg>) {
+    if !s.status_shown { return }
+    let tone = if s.status_error { ui.kit.ToastTone.Error } else { ui.kit.ToastTone.Success }
+    let title = get(s.language, if s.status_error { "error_title" } else { "success_title" })
+    let items = [ui.kit.ToastItem {
+        id: 1u64,
+        title,
+        detail: s.status_message.clone(),
+        ttl_ms: 0u32,
+        tone,
+    }]
+    v.stack("status-layer", ui.Box { w: .Fill, h: .Fill }, |mut v| {
+        v.row("status-pos", ui.Box { w: .Fill, h: .Fill }, |mut v| {
+            v.spacer("status-lead", .Fill, .Fixed(0.0))
+            ui.kit.toast_stack(mut v, "status-toasts", items, ui.tokens.Theme.Dark, |_id| .DismissStatus)
+        })
+    })
+}
+
+priv fn bottom_panel(s: AppState, mut v: ui.View<Msg>, t: ui.Theme) {
+    let disabled = !s.busy.is_empty()
+    let panel_st = v.style(ui.Style { bg: .Some(t.surface) })
+    v.col("bottom", ui.Box { pad: ui.Insets.all(12.0), gap: 6.0, w: .Fill, style: panel_st }, |mut v| {
+        v.text_field(
+            "search",
+            get(s.language, "lbl_search"),
+            s.search,
+            ui.FieldSpec {},
+            { move c => Msg.SearchField(move c) },
+        )
+        path_row(s, mut v, t, "db", "lbl_db_file", .BrowseDb)
+        path_row(s, mut v, t, "storage", "lbl_storage", .BrowseStorage)
+        path_row(s, mut v, t, "saves", "lbl_saves_path", .BrowseSaves)
+        v.stack("actions", ui.Box { w: .Fill }, |mut v| {
+            let actions_id = v.scope_id().child("row")
+            v.row("row", ui.Box { gap: 8.0, w: .Fill }, |mut v| {
+                ui.kit.button(
+                    mut v,
+                    "bind",
+                    get(s.language, "btn_bind"),
+                    ui.kit.ButtonStyle { kind: .Primary, size: .Md, disabled },
+                    ui.tokens.Theme.Dark,
+                    .Bind,
+                )
+                ui.kit.button(
+                    mut v,
+                    "verify",
+                    get(s.language, "btn_verify"),
+                    ui.kit.ButtonStyle { kind: .Secondary, size: .Md, disabled },
+                    ui.tokens.Theme.Dark,
+                    .Verify,
+                )
+                v.spacer("actions-gap", .Fill, .Fixed(1.0))
+                ui.kit.button(
+                    mut v,
+                    "settings",
+                    get(s.language, "settings_tooltip"),
+                    ui.kit.ButtonStyle { kind: .Secondary, size: .Md },
+                    ui.tokens.Theme.Dark,
+                    .OpenSettings,
+                )
+            })
+            if v.is_hovered(actions_id.child("settings")) {
+                tip_overlay(mut v, "tip-settings", get(s.language, "settings_tooltip"))
+            }
+        })
+    })
+}
+
+priv fn path_row(s: AppState, mut v: ui.View<Msg>, t: ui.Theme, key: str, label_key: str, move browse: Msg) {
+    let field = match key {
+        "db" => s.db_file,
+        "storage" => s.storage,
+        _ => s.saves_path,
+    }
+    v.stack("${key}-row", ui.Box { w: .Fill }, |mut v| {
+        let row_id = v.scope_id().child("content")
+        v.row("content", ui.Box { gap: 8.0, w: .Fill, align: .Center }, |mut v| {
+            v.text_field(
+                key,
+                get(s.language, label_key),
+                field,
+                ui.FieldSpec { w: .Fill },
+                { move c => field_msg(key, move c) },
+            )
+            ui.kit.button(
+                mut v,
+                "${key}-browse",
+                get(s.language, "browse"),
+                ui.kit.ButtonStyle { kind: .Secondary, size: .Sm },
+                ui.tokens.Theme.Dark,
+                move browse,
+            )
+        })
+        if v.is_hovered(row_id.child("${key}-browse")) {
+            tip_overlay(mut v, "tip-${key}-browse", get(s.language, label_key))
+        }
+    })
+}
+
+priv fn field_msg(key: str, move change: ui.FieldChange) -> Msg {
+    match key {
+        "db" => .DbField(move change),
+        "storage" => .StorageField(move change),
+        _ => .SavesField(move change),
+    }
+}
+
+priv fn busy_overlay(s: AppState, mut v: ui.View<Msg>, theme: ui.tokens.Theme) {
+    ui.kit.dialog(mut v, "busy", !s.busy.is_empty(), "", theme, .Noop, |mut v| {
+        v.label(s.busy)
+    })
+}
+
+priv fn confirm_overlay(s: AppState, mut v: ui.View<Msg>, theme: ui.tokens.Theme) {
+    let open = !(s.pending is .None)
+    ui.kit.dialog(mut v, "confirm", open, get(s.language, "confirm_title"), theme, .ConfirmNo, |mut v| {
+        v.label(confirm_message(s))
+        v.button("confirm-no", get(s.language, "dlg_cancel"), .ConfirmNo)
+        v.button("confirm-yes", get(s.language, "dlg_yes"), .ConfirmYes)
+    })
+}
+
+priv fn confirm_message(s: AppState) -> str {
+    match s.pending {
+        .None => "",
+        .Verify { count } => format(s.language, "verify_found_msg", "${count}"),
+        .Restore { index } => item_link(s, index, "confirm_restore_msg"),
+        .Unbind { index } => item_link(s, index, "confirm_unbind_msg"),
+        .Destroy { index } => item_link(s, index, "confirm_destroy_msg"),
+    }
+}
+
+priv fn item_link(s: AppState, index: u64, key: str) -> str {
+    let items = filtered_saves(s)
+    if index >= items.len() { return "" }
+    format(s.language, key, items[index].link)
+}

@@ -1,0 +1,205 @@
+namespace savesbinder
+
+pub struct VerifyReport {
+    pub restorable: Vec<SaveItem>
+    pub conflicts: Vec<SaveItem>
+}
+
+/// Moves `original_path` into `storage_dir` under its own name and creates a
+/// junction at the original path. Returns the game folder name.
+pub fn bind(mut database: LinkDatabase, storage_dir: str, original_path: str, db_path: str) -> str needs { std.sys.Fs, std.sys.FsSys, std.os.Libc, win.WinSys } fails { OpError } {
+    let flavor = std.path.host_flavor()
+    match attributes(storage_dir)? {
+        .Some(a) if a.is_directory => {},
+        _ => fail op("storage folder not found: ${storage_dir}"),
+    }
+    let storage = normalize(storage_dir)?
+    let original = normalize(original_path)?
+    validate_path(original)?
+    check_write_permission(storage)?
+    match attributes(original)? {
+        .Some(a) if a.is_directory => {},
+        _ => fail op("saves folder not found: ${original}"),
+    }
+    let game_name = try { std.path.file_name_in(flavor, original)? } catch {
+        std.NotFound { .. } => fail op("cannot determine the game folder name"),
+    }
+    if game_name.trim().is_empty() {
+        fail op("cannot determine the game folder name")
+    }
+    let new_dir = std.path.join_in(flavor, storage, game_name)
+    // Reject junction-based storage targets now, or Restore/Unbind/Delete would refuse them later.
+    validate_path(new_dir)?
+    let db_full_path = normalize(db_path)?
+    if is_nested_path(original, db_full_path)? || is_nested_path(new_dir, db_full_path)? {
+        fail op("the database file must not be inside the saves or storage target folder")
+    }
+    check_disk_space(original, new_dir)?
+    if is_nested_path(storage, original)? {
+        fail op("storage and saves paths must not be nested")
+    }
+    if is_reparse_point(original)? {
+        fail op("path is already a link: ${original}")
+    }
+    for existing in database.links {
+        let existing_link = normalize(existing.link)?
+        let existing_target = normalize(existing.target)?
+        if paths_equal(existing_link, original) {
+            fail op("this folder is already bound")
+        }
+        if paths_equal(existing_target, new_dir) {
+            fail op("name collision in storage: ${new_dir}")
+        }
+    }
+    if path_exists(new_dir)? {
+        fail op("destination already exists: ${new_dir}")
+    }
+    let backup_root = std.path.join_in(flavor, storage, ".backup")
+    let backup_path = move_directory_safe(original, new_dir, backup_root)?
+    try { create(original, new_dir)? } catch {
+        _ => {
+            let rollback_failed = try { rollback_bind(original, new_dir, backup_root, backup_path)?; false } catch {
+                OpError { .. } => true,
+            }
+            let note = if rollback_failed { " rollback also failed; data remains in storage" } else { "" }
+            fail op("cannot create a junction at ${original}. Saves remain in ${new_dir}${note}")
+        },
+    }
+    try_delete_directory(backup_path)
+    database.links.push(SaveItem {
+        target: path_text(new_dir),
+        link: path_text(original),
+    })
+    database.save(db_path)?
+    game_name
+}
+
+priv fn rollback_bind(original: str, new_dir: str, backup_root: str, backup_path: str) -> () needs { std.sys.Fs, std.sys.FsSys, std.os.Libc, win.WinSys } fails { OpError } {
+    if attributes(new_dir)? is .Some(a) && a.is_directory {
+        let rollback_backup = move_directory_safe(new_dir, original, backup_root)?
+        try_delete_directory(rollback_backup)
+    }
+    try_delete_directory(backup_path)
+}
+
+/// Classifies each saved link: missing or unreachable junctions are restorable,
+/// real folders in the way are conflicts, healthy junctions are ignored.
+pub fn scan_links(links: [SaveItem]) -> VerifyReport needs { std.sys.Fs, win.WinSys } {
+    let report = VerifyReport { restorable: [], conflicts: [] }
+    for save in links {
+        match attributes(save.target) ?? .None {
+            .Some(a) if a.is_directory => {},
+            _ => continue,
+        }
+        let link = save.link
+        // Verify is advisory: an unreadable path is treated like a missing one and
+        // Restore will surface the real error if the user retries.
+        match attributes(link) ?? .None {
+            .None => report.restorable.push(save.clone()),
+            .Some(a) if !a.is_reparse_point || !a.is_directory => report.conflicts.push(save.clone()),
+            .Some(_) => {
+                if !is_reachable_directory(link) {
+                    report.restorable.push(save.clone())
+                }
+            },
+            // Preserve the original behavior: a junction to a different target is healthy.
+        }
+    }
+    report
+}
+
+/// Recreates missing junctions; returns one failure message per failed item.
+pub fn verify_links(broken: [SaveItem]) -> Vec<str> needs { std.sys.Fs, std.sys.FsSys, std.os.Libc, win.WinSys } {
+    let failures: Vec<str> = []
+    for item in broken {
+        let message = try { repair_link(item)?; "" } catch {
+            OpError { message } => message,
+        }
+        if !message.is_empty() {
+            failures.push("${item.link}: ${message}")
+        }
+    }
+    failures
+}
+
+priv fn repair_link(item: SaveItem) -> () needs { std.sys.Fs, std.sys.FsSys, std.os.Libc, win.WinSys } fails { OpError } {
+    remove_link(item.link)?
+    create(item.link, item.target)?
+}
+
+priv fn checked_paths(item: SaveItem) -> (str, str) needs { std.sys.Fs, std.sys.FsSys, win.WinSys } fails { OpError } {
+    let link = normalize(item.link)?
+    let target = normalize(item.target)?
+    validate_path(link)?
+    validate_path(target)?
+    if is_nested_path(link, target)? {
+        fail op("link and target must not be nested")
+    }
+    (link, target)
+}
+
+/// Deletes the junction and moves the saves back to the original path.
+pub fn restore(mut database: LinkDatabase, item: SaveItem, db_path: str) -> () needs { std.sys.Fs, std.sys.FsSys, std.os.Libc, win.WinSys } fails { OpError } {
+    let flavor = std.path.host_flavor()
+    let (link, target) = checked_paths(item)?
+    let link_parent = std.path.parent_in(flavor, link) ?? fail op("link path has no parent directory")
+    check_write_permission(link_parent)?
+    let target_is_dir = attributes(target)? is .Some(a) && a.is_directory
+    if target_is_dir {
+        if is_reparse_point(target)? {
+            fail op("storage path is a link; refusing to move it: ${target}")
+        }
+        check_disk_space(target, link)?
+    }
+    remove_link(link)?
+    if target_is_dir {
+        try { std.sys.Fs.create_dir(link)? } catch {
+            e => fail op("cannot create original directory ${link}: $e"),
+        }
+        let target_parent = std.path.parent_in(flavor, target) ?? fail op("storage path has no parent directory")
+        let backup_root = std.path.join_in(flavor, target_parent, ".backup")
+        let backup_path = move_directory_safe(target, link, backup_root)?
+        try_delete_directory(backup_path)
+    }
+    remove_from_database(mut database, item, db_path)?
+}
+
+/// Deletes the junction and keeps the saves in storage.
+pub fn unbind(mut database: LinkDatabase, item: SaveItem, db_path: str) -> () needs { std.sys.Fs, std.sys.FsSys, std.os.Libc, win.WinSys } fails { OpError } {
+    let (link, _target) = checked_paths(item)?
+    remove_link(link)?
+    remove_from_database(mut database, item, db_path)?
+}
+
+/// Deletes the junction and the saves from storage; irreversible.
+pub fn destroy(mut database: LinkDatabase, item: SaveItem, db_path: str) -> () needs { std.sys.Fs, std.sys.FsSys, std.os.Libc, win.WinSys } fails { OpError } {
+    let (link, target) = checked_paths(item)?
+    let target_attrs = attributes(target)?
+    if target_attrs is .Some(a) && a.is_directory && a.is_reparse_point {
+        fail op("storage path is a link; refusing recursive delete: ${target}")
+    }
+    remove_link(link)?
+    if target_attrs is .Some(a) && a.is_directory {
+        try { std.os.remove_all(target)? } catch {
+            _ => fail op("cannot delete storage folder ${target}"),
+        }
+    } else if target_attrs is .Some(a) && a.is_file {
+        try { std.os.unlink(target)? } catch {
+            _ => fail op("cannot delete storage file ${target}"),
+        }
+    }
+    remove_from_database(mut database, item, db_path)?
+}
+
+priv fn remove_from_database(mut database: LinkDatabase, item: SaveItem, db_path: str) -> () needs { std.sys.Fs, std.sys.FsSys, std.os.Libc, win.WinSys } fails { OpError } {
+    let kept: Vec<SaveItem> = []
+    for existing in database.links {
+        if !existing.same_paths(item) {
+            kept.push(existing.clone())
+        }
+    }
+    database.links = kept
+    database.save(db_path)?
+}
+
+

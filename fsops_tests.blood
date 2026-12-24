@@ -1,0 +1,125 @@
+namespace savesbinder
+
+test "normalize makes relative paths absolute and collapses dot-dot" {
+    provide { std.sys.Host, std.sys.FsSys, std.os.Libc, savesbinder.win.WinSys } {
+        let resolved = normalize(".\\..\\games\\one\\..\\two")?
+        assert resolved.ends_with("games\\two") || resolved.ends_with("games/two")
+        let absolute = normalize("C:\\games\\sub\\..\\game")?
+        assert absolute == "C:\\games\\game"
+    }
+}
+
+test "paths_equal ignores case and separators" {
+    assert paths_equal("C:\\Games\\One", "c:\\games/one")
+    assert !paths_equal("C:\\Games\\One", "C:\\Games\\Two")
+}
+
+test "is_nested_path detects containment in both directions" {
+    provide { std.sys.Host, std.sys.FsSys, std.os.Libc, savesbinder.win.WinSys } {
+        assert is_nested_path("C:\\Games\\One", "c:\\games")?
+        assert is_nested_path("c:\\games", "C:\\Games\\One")?
+        assert is_nested_path("C:\\Games\\One", "C:\\Games\\One")?
+        assert !is_nested_path("C:\\Games\\One", "D:\\Games")?
+    }
+}
+
+test "attributes reports None only for missing paths" {
+    provide { std.sys.Host, std.sys.FsSys, std.os.Libc, savesbinder.win.WinSys } {
+        let root = std.test.TempDir.with_prefix("attributes")?
+        defer std.test.TempDir.close_quiet(move root)
+        match attributes(root.join("missing")?)? {
+            .None => {},
+            .Some(_) => assert false,
+        }
+        std.sys.Fs.create_dir(root.join("here")?)?
+        match attributes(root.join("here")?)? {
+            .Some(a) => assert a.is_directory,
+            .None => assert false,
+        }
+    }
+}
+
+test "move_directory_safe preserves files and removes the source" {
+    provide { std.sys.Host, std.sys.FsSys, std.os.Libc, savesbinder.win.WinSys } {
+        let root = std.test.TempDir.with_prefix("move")?
+        defer std.test.TempDir.close_quiet(move root)
+        let source = root.join("source")?
+        let destination = root.join("destination")?
+        let backup = root.join("backup")?
+        std.sys.Fs.create_dir(source)?
+        std.sys.write_text("${source}\\save.dat", "save data")?
+        let backup_path = move_directory_safe(source, destination, backup)?
+        assert !path_exists(source)?
+        assert std.sys.Fs.read_text("${destination}\\save.dat")? == "save data"
+        assert path_exists(backup_path)?
+    }
+}
+
+test "remove_link refuses a real non-empty directory and removes an empty one" {
+    provide { std.sys.Host, std.sys.FsSys, std.os.Libc, savesbinder.win.WinSys } {
+        let root = std.test.TempDir.with_prefix("remove")?
+        defer std.test.TempDir.close_quiet(move root)
+        let full = root.join("full")?
+        std.sys.Fs.create_dir(full)?
+        std.sys.write_text("${full}\\keep", "keep")?
+        let removed = try { remove_link(full)?; true } catch { OpError { .. } => false }
+        assert !removed
+        assert path_exists(full)?
+        let empty = root.join("empty")?
+        std.sys.Fs.create_dir(empty)?
+        remove_link(empty)?
+        assert !path_exists(empty)?
+    }
+}
+
+test "validate_path rejects drive roots and protected directories" {
+    provide { std.sys.Host, std.sys.FsSys, std.os.Libc, savesbinder.win.WinSys } {
+        let root_rejected = try { validate_path("C:\\")?; true } catch { OpError { .. } => false }
+        assert !root_rejected
+        let windows_rejected = try { validate_path("c:\\Windows\\SysWOW64")?; true } catch { OpError { .. } => false }
+        assert !windows_rejected
+        validate_path("D:\\games\\saves")?
+    }
+}
+
+test "check_write_permission accepts a writable directory" {
+    provide { std.sys.Host, std.sys.FsSys, std.os.Libc, savesbinder.win.WinSys } {
+        let root = std.test.TempDir.with_prefix("write")?
+        defer std.test.TempDir.close_quiet(move root)
+        check_write_permission(root.path())?
+        let deeper_rejected = try { check_write_permission(root.join("missing\\deeper")?)?; true } catch {
+            OpError { .. } | std.sys.IoError { .. } => false,
+        }
+        assert !deeper_rejected
+    }
+}
+
+test "count_files_and_size sums regular files and skips reparse points" {
+    provide { std.sys.Host, std.sys.FsSys, std.os.Libc, savesbinder.win.WinSys } {
+        let root = std.test.TempDir.with_prefix("count")?
+        defer std.test.TempDir.close_quiet(move root)
+        std.sys.Fs.create_dir(root.join("nested")?)?
+        std.sys.write_text(root.join("a.txt")?, "12345")?
+        let nested = root.join("nested")?
+        std.sys.write_text("${nested}\\b.txt", "123")?
+        let (count, size) = count_files_and_size(root.path())?
+        assert count == 2
+        assert size == 8
+    }
+}
+
+test "generate_unique_name appends a counter without losing the extension" {
+    provide { std.sys.Host, std.sys.FsSys, std.os.Libc, savesbinder.win.WinSys } {
+        let root = std.test.TempDir.with_prefix("unique")?
+        defer std.test.TempDir.close_quiet(move root)
+        let path = root.join("game.dat")?
+        std.sys.write_text(path, "x")?
+        let unique = generate_unique_name(path)?
+        assert unique.ends_with("game (1).dat")
+        std.sys.write_text(unique, "x")?
+        let second = generate_unique_name(path)?
+        assert second.ends_with("game (2).dat")
+    }
+}
+
+

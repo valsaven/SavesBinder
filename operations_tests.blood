@@ -1,0 +1,120 @@
+namespace savesbinder
+
+test "bind restore unbind destroy preserve saves" {
+    provide { std.sys.Host, std.sys.FsSys, std.os.Libc, savesbinder.win.WinSys } {
+        let root = std.test.TempDir.with_prefix("flow")?
+        defer std.test.TempDir.close_quiet(move root)
+        let original = root.join("original")?
+        let storage = root.join("storage")?
+        let database_path = root.join("links.json")?
+        std.sys.Fs.make_dir_all("${original}\\nested")?
+        std.sys.Fs.create_dir(storage)?
+        std.sys.write_text("${original}\\nested\\save.dat", "keep me")?
+
+        let database = LinkDatabase { links: [] }
+        let game_name = bind(mut database, storage, original, database_path)?
+        assert game_name == "original"
+        let stored = "${storage}\\original"
+        match attributes(original)? {
+            .Some(a) => {
+                assert a.is_directory
+                assert a.is_reparse_point
+            },
+            .None => assert false,
+        }
+        assert std.sys.Fs.read_text("${stored}\\nested\\save.dat")? == "keep me"
+        assert std.sys.Fs.read_text("${original}\\nested\\save.dat")? == "keep me"
+        assert database.links.len() == 1
+        let item = database.links[0].clone()
+        let loaded = LinkDatabase.load(database_path)?
+        assert loaded.links.len() == 1
+        assert loaded.links[0].same_paths(item)
+
+        let report = scan_links(database.links)
+        assert report.restorable.len() == 0
+        assert report.conflicts.len() == 0
+
+        restore(mut database, item, database_path)?
+        match attributes(original)? {
+            .Some(a) => {
+                assert a.is_directory
+                assert !a.is_reparse_point
+            },
+            .None => assert false,
+        }
+        assert std.sys.Fs.read_text("${original}\\nested\\save.dat")? == "keep me"
+        assert !path_exists(stored)?
+        assert database.links.len() == 0
+
+        bind(mut database, storage, original, database_path)?
+        let item = database.links[0].clone()
+        unbind(mut database, item, database_path)?
+        assert !path_exists(original)?
+        assert path_exists(stored)?
+        assert database.links.len() == 0
+
+        restore(mut database, item, database_path)?
+        assert std.sys.Fs.read_text("${original}\\nested\\save.dat")? == "keep me"
+
+        bind(mut database, storage, original, database_path)?
+        let item = database.links[0].clone()
+        destroy(mut database, item, database_path)?
+        assert !path_exists(original)?
+        assert !path_exists(stored)?
+        assert database.links.len() == 0
+    }
+}
+
+test "bind rejects a junction storage folder" {
+    provide { std.sys.Host, std.sys.FsSys, std.os.Libc, savesbinder.win.WinSys } {
+        let root = std.test.TempDir.with_prefix("junction-storage")?
+        defer std.test.TempDir.close_quiet(move root)
+        let original = root.join("original")?
+        let storage_real = root.join("storage_real")?
+        let storage = root.join("storage")?
+        let database_path = root.join("links.json")?
+        std.sys.Fs.create_dir(original)?
+        std.sys.Fs.create_dir(storage_real)?
+        create(storage, storage_real)?
+
+        let database = LinkDatabase { links: [] }
+        let bound = try { bind(mut database, storage, original, database_path)?; true } catch {
+            OpError { .. } => false,
+        }
+        assert !bound
+        assert database.links.len() == 0
+    }
+}
+
+test "verify detects missing and real folder conflicts" {
+    provide { std.sys.Host, std.sys.FsSys, std.os.Libc, savesbinder.win.WinSys } {
+        let root = std.test.TempDir.with_prefix("verify")?
+        defer std.test.TempDir.close_quiet(move root)
+        let original = root.join("original")?
+        let storage = root.join("storage")?
+        let database_path = root.join("links.json")?
+        std.sys.Fs.create_dir(original)?
+        std.sys.Fs.create_dir(storage)?
+
+        let database = LinkDatabase { links: [] }
+        bind(mut database, storage, original, database_path)?
+        let item = database.links[0].clone()
+        remove_link(original)?
+
+        let report = scan_links([item.clone()])
+        assert report.restorable.len() == 1
+        let failures = verify_links(report.restorable)
+        assert failures.len() == 0
+        match attributes(original)? {
+            .Some(a) => assert a.is_reparse_point,
+            .None => assert false,
+        }
+
+        remove_link(original)?
+        std.sys.Fs.create_dir(original)?
+        let report = scan_links([item.clone()])
+        assert report.conflicts.len() == 1
+        assert std.sys.Fs.list(original)?.len() == 0
+    }
+}
+

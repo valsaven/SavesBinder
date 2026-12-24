@@ -1,0 +1,186 @@
+namespace savesbinder
+
+/// Portable application settings stored as PascalCase JSON next to the executable,
+/// compatible with the original SavesBinder files (camelCase aliases are matched
+/// case-insensitively).
+pub struct AppSettings {
+    pub db_file_path: str = ""
+    pub storage_path: str = ""
+    pub saves_path: str = ""
+    pub language: str = "ru"
+    pub window_x: i32 = 0
+    pub window_y: i32 = 0
+    pub window_width: i32 = 0
+    pub window_height: i32 = 0
+    pub is_maximized: bool = false
+    pub confirm_actions: bool = true
+    pub center_on_startup: bool = false
+}
+
+pub fn AppSettings.default() -> AppSettings {
+    AppSettings {
+        db_file_path: "",
+        storage_path: "",
+        saves_path: "",
+        language: "ru",
+        window_x: 0,
+        window_y: 0,
+        window_width: 0,
+        window_height: 0,
+        is_maximized: false,
+        confirm_actions: true,
+        center_on_startup: false,
+    }
+}
+
+/// Reads settings from `path`; any missing file or malformed JSON falls back to
+/// the defaults with the system language, like the original implementation.
+pub fn AppSettings.load_or_default(path: str) -> AppSettings needs { std.sys.Fs, win.WinSys } {
+    let fallback = AppSettings {
+        language: Language.system().code(),
+        ..AppSettings.default()
+    }
+    let text = try { std.sys.Fs.read_text(path)? } catch {
+        std.sys.IoError { .. } | std.Malformed { .. } => return fallback,
+    }
+    let settings = try { parse_settings(text)? } catch {
+        OpError { .. } => return fallback,
+    }
+    settings
+}
+
+pub fn AppSettings.save(settings: AppSettings, path: str) -> () needs { std.sys.Fs } fails { OpError } {
+    let json = encode_settings(settings)
+    try { std.sys.write_text(path, json)? } catch {
+        e => fail op("cannot write settings ${path}: $e")
+    }
+}
+
+/// The `settings.json` path next to the executable.
+pub fn settings_file_path() -> str needs { win.WinSys } fails { OpError } {
+    let buffer = Vec.filled<u16>(1024, 0u16)
+    let length = win.WinSys.get_module_file_name_w(0, buffer.view_of(), 1024)
+    if length == 0 || length >= 1024 {
+        fail op("cannot locate executable")
+    }
+    let units = buffer[0..length]
+    let executable = try { std.utf16.utf16_to_utf8_strict(units)? } catch {
+        _ => fail op("cannot decode the executable path")
+    }
+    let directory = std.path.parent_in(std.path.host_flavor(), executable) ?? fail op("executable has no parent directory")
+    std.path.join_in(std.path.host_flavor(), directory, "settings.json")
+}
+
+priv fn parse_settings(text: str) -> AppSettings fails { OpError } {
+    let root = std.json.Cursor.new(text)
+    let kind = try { root.kind()? } catch {
+        std.json.Bad { .. } => fail op("cannot parse settings"),
+    }
+    if !(kind is .Object) { fail op("cannot parse settings") }
+    let settings = AppSettings.default()
+    // One pass over the object: repeated lookups would resume mid-object.
+    let cursor = root
+    while true {
+        let step = try { cursor.next_field()? } catch {
+            std.json.Bad { .. } => fail op("cannot parse settings"),
+        }
+        match step {
+            .None => break,
+            .Some(field) => {
+                let key = std.text.from_utf8_slice(field.key_raw) ?? fail op("cannot parse settings")
+                apply_setting(mut settings, std.text.ascii_lower_str(key), field.value)
+            },
+        }
+    }
+    settings
+}
+
+priv fn apply_setting(mut settings: AppSettings, key: str, value: std.json.Cursor) -> () {
+    if key == "dbfilepath" {
+        if json_str(value) is .Some(v) { settings.db_file_path = v }
+    } else if key == "storagepath" {
+        if json_str(value) is .Some(v) { settings.storage_path = v }
+    } else if key == "savespath" {
+        if json_str(value) is .Some(v) { settings.saves_path = v }
+    } else if key == "language" {
+        if json_str(value) is .Some(v) { settings.language = v }
+    } else if key == "windowx" {
+        if json_int(value) is .Some(v) { settings.window_x = v }
+    } else if key == "windowy" {
+        if json_int(value) is .Some(v) { settings.window_y = v }
+    } else if key == "windowwidth" {
+        if json_int(value) is .Some(v) { settings.window_width = v }
+    } else if key == "windowheight" {
+        if json_int(value) is .Some(v) { settings.window_height = v }
+    } else if key == "ismaximized" {
+        if json_bool(value) is .Some(v) { settings.is_maximized = v }
+    } else if key == "confirmactions" {
+        if json_bool(value) is .Some(v) { settings.confirm_actions = v }
+    } else if key == "centeronstartup" {
+        if json_bool(value) is .Some(v) { settings.center_on_startup = v }
+    }
+}
+
+priv fn json_str(cursor: std.json.Cursor) -> Option<str> {
+    let kind = try { cursor.kind()? } catch {
+        std.json.Bad { .. } => return .None,
+    }
+    if kind is .Str {
+        .Some(try { cursor.as_str()? } catch { std.json.Bad { .. } => return .None })
+    } else {
+        .None
+    }
+}
+
+priv fn json_int(cursor: std.json.Cursor) -> Option<i32> {
+    let kind = try { cursor.kind()? } catch {
+        std.json.Bad { .. } => return .None,
+    }
+    if kind is .Number {
+        let value = try { cursor.as_i64()? } catch {
+            std.json.Bad { .. } => return .None,
+        }
+        if value >= -2147483648 && value <= 2147483647 { .Some(value.to_i32()) } else { .None }
+    } else {
+        .None
+    }
+}
+
+priv fn json_bool(cursor: std.json.Cursor) -> Option<bool> {
+    let kind = try { cursor.kind()? } catch {
+        std.json.Bad { .. } => return .None,
+    }
+    if kind is .Bool {
+        .Some(try { cursor.as_bool()? } catch { std.json.Bad { .. } => return .None })
+    } else {
+        .None
+    }
+}
+
+priv fn json_escape(value: str) -> str {
+    value.replace("\\", "\\\\").replace("\"", "\\\"")
+}
+
+priv fn encode_settings(settings: AppSettings) -> str {
+    """
+{
+  "DbFilePath": "${json_escape(settings.db_file_path)}",
+  "StoragePath": "${json_escape(settings.storage_path)}",
+  "SavesPath": "${json_escape(settings.saves_path)}",
+  "Language": "${json_escape(settings.language)}",
+  "WindowX": ${settings.window_x},
+  "WindowY": ${settings.window_y},
+  "WindowWidth": ${settings.window_width},
+  "WindowHeight": ${settings.window_height},
+  "IsMaximized": ${if settings.is_maximized { "true" } else { "false" }},
+  "ConfirmActions": ${if settings.confirm_actions { "true" } else { "false" }},
+  "CenterOnStartup": ${if settings.center_on_startup { "true" } else { "false" }}
+}
+""".trim()
+}
+
+
+
+
+
+

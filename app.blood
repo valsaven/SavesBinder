@@ -1,0 +1,512 @@
+namespace savesbinder
+
+const MIN_WIDTH: i32 = 360
+const MIN_HEIGHT: i32 = 360
+const DEFAULT_WIDTH: i32 = 820
+const DEFAULT_HEIGHT: i32 = 680
+const JOB_FRAME_MS: i64 = 40
+const ROW_H: f32 = 56.0
+const ROW_GAP: f32 = 8.0
+const WHEEL_STEP: f32 = 48.0
+
+/// The per-row action a confirmation or job runs.
+@derive(Copy)
+pub enum ItemAction {
+    Restore
+    Unbind
+    Destroy
+}
+
+pub enum Msg {
+    DbField(ui.FieldChange)
+    StorageField(ui.FieldChange)
+    SavesField(ui.FieldChange)
+    SearchField(ui.FieldChange)
+    WidthField(ui.FieldChange)
+    HeightField(ui.FieldChange)
+    BrowseDb
+    BrowseStorage
+    BrowseSaves
+    Bind
+    BindRun
+    Verify
+    VerifyRun
+    Item { action: ItemAction, index: u64 }
+    ItemRun { action: ItemAction, index: u64 }
+    WheelPoll
+    ScrollDrag { y: f32, height: f32 }
+    ScrollEnd
+    SetLanguage { ru: bool }
+    OpenSettings
+    ToggleLanguage
+    ToggleConfirm
+    ToggleCenter
+    ApplySize
+    DismissStatus
+    ConfirmYes
+    ConfirmNo
+    Noop
+    Quit
+    WindowChanged { w: f32, h: f32 }
+}
+
+@derive(Copy)
+pub enum PendingAction {
+    None
+    Verify { count: u64 }
+    Restore { index: u64 }
+    Unbind { index: u64 }
+    Destroy { index: u64 }
+}
+
+pub struct AppState {
+    pub db_file: ui.TextField
+    pub storage: ui.TextField
+    pub saves_path: ui.TextField
+    pub search: ui.TextField
+    pub width_field: ui.TextField
+    pub height_field: ui.TextField
+    pub all_saves: Vec<SaveItem>
+    pub language: Language
+    pub confirm_actions: bool
+    pub center_on_startup: bool
+    pub settings_open: bool
+    pub busy: str
+    pub status_error: bool
+    pub status_message: str
+    pub status_shown: bool
+    pub pending: PendingAction
+    pub settings_path: str
+    pub window_w: f32
+    pub window_h: f32
+    pub win_x: i32
+    pub win_y: i32
+    pub scroll_offset: f32 = 0.0
+    pub scroll_dragging: bool = false
+    priv window_placed: bool = false
+}
+
+pub fn app_state(settings: AppSettings, settings_path: str) -> AppState needs { std.sys.Fs, std.sys.FsSys, win.WinSys } {
+    let width = if settings.window_width >= MIN_WIDTH { settings.window_width } else { DEFAULT_WIDTH }
+    let height = if settings.window_height >= MIN_HEIGHT { settings.window_height } else { DEFAULT_HEIGHT }
+    let state = AppState {
+        db_file: ui.TextField {},
+        storage: ui.TextField {},
+        saves_path: ui.TextField {},
+        search: ui.TextField {},
+        width_field: ui.TextField {},
+        height_field: ui.TextField {},
+        all_saves: [],
+        language: Language.from_code(settings.language),
+        confirm_actions: settings.confirm_actions,
+        center_on_startup: settings.center_on_startup,
+        settings_open: false,
+        busy: "",
+        status_error: false,
+        status_message: "",
+        status_shown: false,
+        pending: .None,
+        settings_path: settings_path.clone(),
+        window_w: width.to_f32(),
+        window_h: height.to_f32(),
+        win_x: settings.window_x,
+        win_y: settings.window_y,
+    }
+    ui.TextField.set(mut state.db_file, settings.db_file_path)
+    ui.TextField.set(mut state.storage, settings.storage_path)
+    ui.TextField.set(mut state.saves_path, settings.saves_path)
+    ui.TextField.set(mut state.width_field, "${width}")
+    ui.TextField.set(mut state.height_field, "${height}")
+    load_links(mut state)
+    state
+}
+
+pub fn load_links(mut s: AppState) -> () needs { std.sys.Fs, std.sys.FsSys, win.WinSys } {
+    s.all_saves = []
+    let path = s.db_file.value.trim()
+    if path.is_empty() { return }
+    let database = try { LinkDatabase.load(path)? } catch {
+        e => {
+            set_status(mut s, true, format(s.language, "err_db_parse", e.message))
+            return
+        },
+    }
+    s.all_saves = database.links
+    s.status_shown = false
+}
+
+pub fn filtered_saves(s: AppState) -> Vec<SaveItem> {
+    let query = std.text.ascii_lower_str(s.search.value.trim())
+    if query.is_empty() { return s.all_saves.clone() }
+    let out: Vec<SaveItem> = []
+    for item in s.all_saves {
+        if std.text.ascii_lower_str(item.link_text()).contains(query)
+            || std.text.ascii_lower_str(item.target_text()).contains(query)
+        {
+            out.push(item.clone())
+        }
+    }
+    out
+}
+
+/// Total height of the drawn rows, in points.
+pub fn list_content_height(s: AppState) -> f32 {
+    let items = filtered_saves(s)
+    if items.len() == 0 { 0.0 } else { items.len().to_f32() * (ROW_H + ROW_GAP) - ROW_GAP }
+}
+
+/// List viewport height estimate: window height minus the bottom panel.
+pub fn viewport_height(s: AppState) -> f32 {
+    (s.window_h - 250.0).max(120.0)
+}
+
+priv fn set_status(mut s: AppState, error: bool, move message: str) -> () {
+    s.status_error = error
+    s.status_message = message
+    s.status_shown = true
+}
+
+priv fn current_settings(s: AppState) -> AppSettings {
+    AppSettings {
+        db_file_path: s.db_file.value.trim(),
+        storage_path: s.storage.value.trim(),
+        saves_path: s.saves_path.value.trim(),
+        language: Language.code(s.language),
+        window_x: s.win_x,
+        window_y: s.win_y,
+        window_width: s.window_w.to_i32(),
+        window_height: s.window_h.to_i32(),
+        is_maximized: false,
+        confirm_actions: s.confirm_actions,
+        center_on_startup: s.center_on_startup,
+    }
+}
+
+pub fn save_settings_now(s: AppState) -> () needs { std.sys.Fs, std.sys.FsSys, std.os.Libc, win.WinSys } {
+    let settings = current_settings(s)
+    settings.save(s.settings_path) ?? ()
+}
+
+/// Message handler. Jobs run synchronously one frame after their busy state is
+/// shown: shortcut: jobs block the UI thread, upgrade to fork + Channel when
+/// large folders must stay responsive.
+pub fn handle(mut s: AppState, move msg: Msg, mut cmds: ui.Cmds<Msg>) needs { std.sys.Fs, std.sys.FsSys, std.os.Libc, win.WinSys } {
+    match move msg {
+        .DbField(change) => {
+            let _ = s.db_file.apply_change(change)
+            s.scroll_offset = 0.0
+            load_links(mut s)
+        },
+        .StorageField(change) => { let _ = s.storage.apply_change(change) },
+        .SavesField(change) => { let _ = s.saves_path.apply_change(change) },
+        .SearchField(change) => {
+            let _ = s.search.apply_change(change)
+            s.scroll_offset = 0.0
+        },
+        .WidthField(change) => { let _ = s.width_field.apply_change(change) },
+        .HeightField(change) => { let _ = s.height_field.apply_change(change) },
+        .BrowseDb => {
+            match pick_json_file(get(s.language, "lbl_db_file")) {
+                .Some(path) => {
+                    ui.TextField.set(mut s.db_file, path)
+                    load_links(mut s)
+                },
+                .None => {},
+            }
+        },
+        .BrowseStorage => {
+            match pick_folder(get(s.language, "lbl_storage")) {
+                .Some(path) => ui.TextField.set(mut s.storage, path),
+                .None => {},
+            }
+        },
+        .BrowseSaves => {
+            match pick_folder(get(s.language, "lbl_saves_path")) {
+                .Some(path) => ui.TextField.set(mut s.saves_path, path),
+                .None => {},
+            }
+        },
+        .Bind => {
+            if s.busy.is_empty() { request_bind(mut s, mut cmds) }
+        },
+        .BindRun => { perform_bind(mut s) },
+        .Verify => {
+            if s.busy.is_empty() { request_verify(mut s, mut cmds) }
+        },
+        .VerifyRun => { perform_verify(mut s) },
+        .Item { action, index } => {
+            if s.busy.is_empty() { request_item(mut s, action, index, mut cmds) }
+        },
+        .ItemRun { action, index } => {
+            perform_item(mut s, action, index)
+            s.busy = ""
+        },
+        .WheelPoll => {
+            if !s.window_placed { place_window(mut s) }
+            let detents = win.WinSys.savesb_wheel_poll()
+            if detents != 0 {
+                let content = list_content_height(s)
+                let max_off = (content - viewport_height(s)).max(0.0)
+                s.scroll_offset = std.num.clamp(s.scroll_offset + detents.to_f32() * WHEEL_STEP, 0.0, max_off)
+            }
+        },
+        .ScrollDrag { y, height } => {
+            let content = list_content_height(s)
+            let view_h = viewport_height(s)
+            let max_off = (content - view_h).max(0.0)
+            let thumb_h = if content <= view_h { height } else { (height * view_h / content).max(24.0) }
+            let travel = (height - thumb_h).max(1.0)
+            s.scroll_offset = std.num.clamp((y - thumb_h / 2.0) / travel * max_off, 0.0, max_off)
+            s.scroll_dragging = true
+        },
+        .ScrollEnd => { s.scroll_dragging = false },
+        .SetLanguage { ru } => {
+            s.language = if ru { .Ru } else { .En }
+            save_settings_now(s)
+        },
+        .OpenSettings => {
+            s.settings_open = !s.settings_open
+        },
+        .ToggleLanguage => {
+            s.language = match s.language {
+                .Ru => .En,
+                .En => .Ru,
+            }
+            save_settings_now(s)
+        },
+        .ToggleConfirm => {
+            s.confirm_actions = !s.confirm_actions
+            save_settings_now(s)
+        },
+        .ToggleCenter => {
+            s.center_on_startup = !s.center_on_startup
+            save_settings_now(s)
+        },
+        .ApplySize => {
+            apply_size(mut s)
+        },
+        .DismissStatus => { s.status_shown = false },
+        .ConfirmYes => { confirm_yes(mut s, mut cmds) },
+        .ConfirmNo => { s.pending = .None },
+        .Noop => {},
+        .Quit => {
+            let hwnd = win.WinSys.savesb_main_window()
+            if hwnd != 0 {
+                let x: i32 = 0
+                let y: i32 = 0
+                win.WinSys.savesb_get_window_pos(hwnd, mut x, mut y)
+                if x != 0 || y != 0 {
+                    s.win_x = x
+                    s.win_y = y
+                }
+            }
+            save_settings_now(s)
+            cmds.quit()
+        },
+        .WindowChanged { w, h } => {
+            s.window_w = w
+            s.window_h = h
+        },
+    }
+}
+
+priv fn request_bind(mut s: AppState, mut cmds: ui.Cmds<Msg>) -> () {
+    let db = s.db_file.value.trim()
+    let storage = s.storage.value.trim()
+    let saves = s.saves_path.value.trim()
+    if storage.is_empty() {
+        set_status(mut s, true, get(s.language, "err_no_storage"))
+        return
+    }
+    if saves.is_empty() {
+        set_status(mut s, true, get(s.language, "err_no_saves"))
+        return
+    }
+    if db.is_empty() {
+        set_status(mut s, true, get(s.language, "err_db_path"))
+        return
+    }
+    start_job(mut s, mut cmds, .BindRun, "progress_bind")
+}
+
+priv fn request_verify(mut s: AppState, mut cmds: ui.Cmds<Msg>) -> () needs { std.sys.Fs, win.WinSys } {
+    let report = scan_links(s.all_saves)
+    if report.restorable.len() == 0 {
+        if report.conflicts.len() == 0 {
+            set_status(mut s, false, get(s.language, "verify_ok"))
+        } else {
+            set_status(mut s, true, format_conflicts(s.language, report.conflicts))
+        }
+        return
+    }
+    if s.confirm_actions {
+        s.pending = .Verify { count: report.restorable.len() }
+        return
+    }
+    start_job(mut s, mut cmds, .VerifyRun, "progress_verify")
+}
+
+priv fn request_item(mut s: AppState, action: ItemAction, index: u64, mut cmds: ui.Cmds<Msg>) -> () {
+    let items = filtered_saves(s)
+    if index >= items.len() { return }
+    if s.confirm_actions {
+        s.pending = match action {
+            .Restore => .Restore { index },
+            .Unbind => .Unbind { index },
+            .Destroy => .Destroy { index },
+        }
+        return
+    }
+    let progress = match action {
+        .Restore => "progress_restore",
+        .Unbind => "progress_unbind",
+        .Destroy => "progress_destroy",
+    }
+    start_job(mut s, mut cmds, .ItemRun { action, index }, progress)
+}
+
+priv fn confirm_yes(mut s: AppState, mut cmds: ui.Cmds<Msg>) -> () {
+    match s.pending {
+        .None => {},
+        .Verify { .. } => {
+            s.pending = .None
+            start_job(mut s, mut cmds, .VerifyRun, "progress_verify")
+        },
+        .Restore { index } => {
+            s.pending = .None
+            start_job(mut s, mut cmds, .ItemRun { action: .Restore, index }, "progress_restore")
+        },
+        .Unbind { index } => {
+            s.pending = .None
+            start_job(mut s, mut cmds, .ItemRun { action: .Unbind, index }, "progress_unbind")
+        },
+        .Destroy { index } => {
+            s.pending = .None
+            start_job(mut s, mut cmds, .ItemRun { action: .Destroy, index }, "progress_destroy")
+        },
+    }
+}
+
+priv fn start_job(mut s: AppState, mut cmds: ui.Cmds<Msg>, move run: Msg, progress_key: str) -> () {
+    s.busy = get(s.language, progress_key)
+    cmds.after(std.time.millis(JOB_FRAME_MS), move run)
+}
+
+priv fn perform_bind(mut s: AppState) -> () needs { std.sys.Fs, std.sys.FsSys, std.os.Libc, win.WinSys } {
+    let db = s.db_file.value.trim()
+    let storage = s.storage.value.trim()
+    let saves = s.saves_path.value.trim()
+    let game_name = try {
+        let database = LinkDatabase { links: [] }
+        if path_exists(db)? {
+            database = LinkDatabase.load(db)?
+        }
+        bind(mut database, storage, saves, db)?
+    } catch {
+        OpError { message } => {
+            s.busy = ""
+            set_status(mut s, true, format(s.language, "err_bind_failed", message))
+            return
+        },
+    }
+    s.busy = ""
+    load_links(mut s)
+    set_status(mut s, false, format(s.language, "success_bind", game_name))
+}
+
+priv fn perform_verify(mut s: AppState) -> () needs { std.sys.Fs, std.sys.FsSys, std.os.Libc, win.WinSys } {
+    let report = scan_links(s.all_saves)
+    let failures = verify_links(report.restorable)
+    let conflicts = format_conflicts(s.language, report.conflicts)
+    s.busy = ""
+    load_links(mut s)
+    if failures.len() == 0 && conflicts.is_empty() {
+        set_status(mut s, false, get(s.language, "verify_ok"))
+    } else {
+        let joined: str = ""
+        for failure in failures {
+            joined.push("${failure}\n")
+        }
+        if !conflicts.is_empty() { joined.push("${conflicts}\n") }
+        set_status(mut s, true, joined.trim())
+    }
+}
+
+priv fn perform_item(mut s: AppState, action: ItemAction, index: u64) -> () needs { std.sys.Fs, std.sys.FsSys, std.os.Libc, win.WinSys } {
+    let items = filtered_saves(s)
+    if index >= items.len() {
+        s.busy = ""
+        return
+    }
+    let item = items[index].clone()
+    let db = s.db_file.value.trim()
+    let outcome = try {
+        let database = LinkDatabase { links: [] }
+        if path_exists(db)? {
+            database = LinkDatabase.load(db)?
+        }
+        // The displayed item may belong to a different database than the edited path.
+        if !(database.links.any { entry => entry.same_paths(item) }) {
+            fail op("selected entry is not in this database; reload the database before retrying")
+        }
+        match action {
+            .Restore => restore(mut database, item, db)?,
+            .Unbind => unbind(mut database, item, db)?,
+            .Destroy => destroy(mut database, item, db)?,
+        }
+        ""
+    } catch {
+        OpError { message } => message,
+    }
+    load_links(mut s)
+    if outcome.is_empty() {
+        let key = match action {
+            .Restore => "success_restore",
+            .Unbind => "success_unbind",
+            .Destroy => "success_destroy",
+        }
+        set_status(mut s, false, get(s.language, key))
+    } else {
+        let key = match action {
+            .Restore => "err_restore",
+            .Unbind => "err_unbind",
+            .Destroy => "err_destroy",
+        }
+        set_status(mut s, true, format(s.language, key, outcome))
+    }
+}
+
+/// Gives the UI window its icon and puts it where the user left it, or centred when the
+/// setting asks for that or nothing was saved. Runs once, on the first wheel poll.
+priv fn place_window(mut s: AppState) -> () needs { win.WinSys } {
+    let hwnd = win.WinSys.savesb_main_window()
+    if hwnd == 0 { return }
+    s.window_placed = true
+    win.WinSys.savesb_set_app_icon(hwnd)
+    win.WinSys.savesb_place_window(hwnd, s.win_x, s.win_y, if s.center_on_startup { 1 } else { 0 })
+}
+
+priv fn apply_size(mut s: AppState) -> () needs { std.sys.Fs, std.sys.FsSys, std.os.Libc, win.WinSys } {
+    let width = std.num.parse_i64(s.width_field.value.trim()) ?? 0
+    let height = std.num.parse_i64(s.height_field.value.trim()) ?? 0
+    if width < MIN_WIDTH.to_i64() || height < MIN_HEIGHT.to_i64() {
+        set_status(mut s, true, format(s.language, "err_operation", get(s.language, "settings_size")))
+        return
+    }
+    s.window_w = width.to_f32()
+    s.window_h = height.to_f32()
+    let hwnd = win.WinSys.get_foreground_window()
+    if hwnd != 0 {
+        win.WinSys.set_window_pos(hwnd, 0, 0, 0, s.window_w.to_i32(), s.window_h.to_i32(), 0x16)
+    }
+    save_settings_now(s)
+}
+
+priv fn format_conflicts(language: Language, conflicts: Vec<SaveItem>) -> str {
+    let reason = get(language, "verify_conflict_reason")
+    let joined: str = ""
+    for item in conflicts {
+        joined.push("${item.link}: ${reason}\n")
+    }
+    joined.trim()
+}

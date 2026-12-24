@@ -1,7 +1,12 @@
-# Rust
+# Blood
+/blood-dev/
+/.blood/
+/savesbinder.exe
+/savesbinder.pdb
+
+# leftover Rust build cache
 /target/
 /settings.json
-*.rs.bk
 
 # OS junk
 Thumbs.db

@@ -1,14 +1,14 @@
 # SavesBinder
 
-**Version 3.0.1**
+**Version 4.0.0**
 
 [![Platform](https://img.shields.io/badge/Platform-Windows%2010%2F11-blue.svg)](https://www.microsoft.com/windows)
-[![Rust](https://img.shields.io/badge/Rust-1.0-orange.svg)](https://www.rust-lang.org/)
+[![Blood](https://img.shields.io/badge/Blood-0.0.x-purple.svg)](https://blood-lang.org/)
 [![License](https://img.shields.io/badge/License-MIT-green.svg)](LICENSE)
 
 A lightweight Windows tool to centralize your game saves using NTFS directory junctions.
 
-Move your saves to a single, safe location while keeping the original paths fully functional. Built with Rust and Rune.
+Move your saves to a single, safe location while keeping the original paths fully functional. Built with Blood.
 
 _Created by a gamer, for gamers :3_
 
@@ -27,7 +27,7 @@ Games scatter save files all over the place: `Documents`, `AppData\Roaming`, `Ap
 - **Portable** – Put the entire app folder anywhere and run `savesbinder.exe`. Settings are stored in `settings.json` next to it.
 - **Safe by design** – Confirmations, path validation, nesting checks, disk space checks and rollback on failure.
 - **Bilingual UI** – Russian and English.
-- **Rune interface** – A native Rust desktop UI with taskbar icon support.
+- **Blood interface** – A native Blood desktop UI built on `pkg/ui`.
 
 ## How It Works
 
@@ -47,23 +47,25 @@ The database uses the compatible format `{ "links": [ { "target": "...", "link":
 
 - **Windows 10 22H2 / Windows 11**
 - **NTFS** formatted drives
-- **Rust toolchain** to build from source
+- **Blood toolchain** (Clang 16+, MSVC C++ Build Tools and the Windows SDK) to build from source
 
 ## Build and run
 
 ```powershell
 git clone https://github.com/valsaven/SavesBinder.git
 cd SavesBinder
-cargo build --release
+blood build --dev savesbinder.main -o savesbinder.exe
+.\Assets\embed-icon.ps1
 ```
 
-Run `target\release\savesbinder.exe`.
+Run `savesbinder.exe`.
 
 ## Tests and checks
 
 ```powershell
-cargo test
-cargo clippy --all-targets --all-features -- -D warnings
+blood test
+blood check
+blood lint
 ```
 
 ## Important Notes

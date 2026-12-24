@@ -1,0 +1,13 @@
+Package {
+    name: "savesbinder"
+    version: "4.0.0"
+    entry: "savesbinder.main"
+    deps: [
+        Dep { name: "ui", source: .Blood, allow_ffi: true, allow_callbacks: ["blood_ui_live_relayout_cb"] }
+        Dep { name: "ui.app", source: .Blood, allow_ffi: true }
+    ]
+    ffi: Ffi {
+        symbols: ["CreateFileW", "DeviceIoControl", "CloseHandle", "GetLastError", "GetFileAttributesW", "GetDiskFreeSpaceExW", "MoveFileExW", "GetUserDefaultUILanguage", "GetModuleFileNameW", "SetWindowPos", "GetForegroundWindow", "savesb_*"]
+        windows: Link { c_sources: ["win_files.c"], libs: ["shell32", "ole32", "comdlg32", "user32"] }
+    }
+}
