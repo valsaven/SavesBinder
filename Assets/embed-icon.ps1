@@ -11,11 +11,14 @@ param(
 $ErrorActionPreference = 'Stop'
 $Exe = (Resolve-Path $Exe).Path
 
-Add-Type -TypeDefinition @'
+# Add-Type defines the type in the current session, so a second run in the same
+# PowerShell window would otherwise fail on the name already existing.
+if (-not ('SavesbIconRes' -as [type])) {
+  Add-Type -TypeDefinition @'
 using System;
 using System.Runtime.InteropServices;
 
-public static class IconRes {
+public static class SavesbIconRes {
   [DllImport("kernel32.dll", SetLastError = true, CharSet = CharSet.Unicode)]
   public static extern IntPtr BeginUpdateResourceW(string fileName, [MarshalAs(UnmanagedType.Bool)] bool deleteExisting);
 
@@ -27,6 +30,7 @@ public static class IconRes {
   public static extern bool EndUpdateResource(IntPtr handle, bool discard);
 }
 '@
+}
 
 $bytes = [System.IO.File]::ReadAllBytes($Ico)
 if ($bytes.Length -lt 6) { throw "not an .ico: $Ico" }
@@ -47,7 +51,7 @@ for ($i = 0; $i -lt $count; $i++) {
   $group.Add([byte](($i + 1) -band 0xFF)); $group.Add([byte]((($i + 1) -shr 8) -band 0xFF))
 }
 
-$handle = [IconRes]::BeginUpdateResourceW($Exe, $false)
+$handle = [SavesbIconRes]::BeginUpdateResourceW($Exe, $false)
 if ($handle -eq [IntPtr]::Zero) { throw "BeginUpdateResource failed: $([System.Runtime.InteropServices.Marshal]::GetLastWin32Error())" }
 try {
   for ($i = 0; $i -lt $count; $i++) {
@@ -55,16 +59,17 @@ try {
     $offset = [BitConverter]::ToUInt32($bytes, 6 + $i * 16 + 12)
     $data = New-Object byte[] $size
     [Array]::Copy($bytes, $offset, $data, 0, $size)
-    if (-not [IconRes]::UpdateResource($handle, $RT_ICON, [IntPtr]($i + 1), 0, $data, [uint32]$size)) {
+    if (-not [SavesbIconRes]::UpdateResource($handle, $RT_ICON, [IntPtr]($i + 1), 0, $data, [uint32]$size)) {
       throw "UpdateResource RT_ICON $($i + 1) failed: $([System.Runtime.InteropServices.Marshal]::GetLastWin32Error())"
     }
   }
-  if (-not [IconRes]::UpdateResource($handle, $RT_GROUP_ICON, [IntPtr]1, 0, $group.ToArray(), [uint32]$group.Count)) {
+  if (-not [SavesbIconRes]::UpdateResource($handle, $RT_GROUP_ICON, [IntPtr]1, 0, $group.ToArray(), [uint32]$group.Count)) {
     throw "UpdateResource RT_GROUP_ICON failed: $([System.Runtime.InteropServices.Marshal]::GetLastWin32Error())"
   }
 } finally {
-  if (-not [IconRes]::EndUpdateResource($handle, $false)) {
+  if (-not [SavesbIconRes]::EndUpdateResource($handle, $false)) {
     throw "EndUpdateResource failed: $([System.Runtime.InteropServices.Marshal]::GetLastWin32Error())"
   }
 }
 "wrote icon into $Exe ($count image(s))"
+
