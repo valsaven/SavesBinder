@@ -7,6 +7,12 @@
 #include <ole2.h>
 #include <stdint.h>
 
+// The installed Blood toolchain links the console subsystem; detach the console
+// before the window opens so launching from Explorer shows no terminal window.
+__attribute__((constructor)) static void savesb_detach_console(void) {
+    FreeConsole();
+}
+
 // SHBrowseForFolderW with a fixed title; returns a PIDL or 0 when cancelled.
 uint64_t savesb_pick_folder(const uint16_t* title_w, uint32_t flags) {
     BROWSEINFOW bi;
@@ -42,32 +48,29 @@ int32_t savesb_pick_file(const uint16_t* title_w, const uint16_t* filter_w,
 }
 
 // Wheel scrolling: this pkg/ui build never delivers WM_MOUSEWHEEL to
-// View.on_input, so a thread-local low-level mouse hook accumulates detents
-// and the UI polls them on a timer.
+// View.on_input, so a global low-level mouse hook accumulates detents and the
+// UI polls them on a timer.
 static int g_wheel_detents = 0;
 static HHOOK g_wheel_hook = NULL;
 
 static LRESULT CALLBACK savesb_wheel_proc(int code, WPARAM wp, LPARAM lp) {
+    // WM_MOUSEWHEEL reports positive delta for scrolling up; scroll_offset grows downward.
     if (code >= 0 && wp == WM_MOUSEWHEEL) {
-        MSLLHOOKSTRUCT* info = (MSLLHOOKSTRUCT*)lp;
-        g_wheel_detents += GET_WHEEL_DELTA_WPARAM(info->mouseData) / WHEEL_DELTA;
+        DWORD foreground_pid = 0;
+        GetWindowThreadProcessId(GetForegroundWindow(), &foreground_pid);
+        if (foreground_pid == GetCurrentProcessId()) {
+            MSLLHOOKSTRUCT* info = (MSLLHOOKSTRUCT*)lp;
+            g_wheel_detents -= GET_WHEEL_DELTA_WPARAM(info->mouseData) / WHEEL_DELTA;
+        }
     }
     return CallNextHookEx(g_wheel_hook, code, wp, lp);
 }
 
-static DWORD WINAPI savesb_wheel_thread(LPVOID param) {
-    (void)param;
-    MSG msg;
-    while (GetMessage(&msg, NULL, 0, 0) > 0) {
-    }
-    return 0;
-}
-
 void savesb_wheel_hook_start(void) {
     if (g_wheel_hook == NULL) {
-        DWORD wheel_tid = 0;
-        CreateThread(NULL, 0, savesb_wheel_thread, NULL, 0, &wheel_tid);
-        g_wheel_hook = SetWindowsHookEx(WH_MOUSE_LL, savesb_wheel_proc, NULL, wheel_tid);
+        // WH_MOUSE_LL is global and requires the executable's module handle;
+        // callbacks arrive on the installing (UI) thread's message loop.
+        g_wheel_hook = SetWindowsHookExW(WH_MOUSE_LL, savesb_wheel_proc, GetModuleHandleW(NULL), 0);
     }
 }
 
