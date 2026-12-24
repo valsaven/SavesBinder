@@ -36,6 +36,8 @@ pub fn bind(
         .filter(|name| !name.trim().is_empty())
         .context("cannot determine the game folder name")?;
     let new_dir = storage.join(&game_name);
+    // Reject junction-based storage targets now, or Restore/Unbind/Delete would refuse them later.
+    fsops::validate_path(&new_dir)?;
     let db_full_path = fsops::normalize(db_path)?;
     if fsops::is_nested_path(&original, &db_full_path)?
         || fsops::is_nested_path(&new_dir, &db_full_path)?
@@ -46,7 +48,7 @@ pub fn bind(
     if fsops::is_nested_path(&storage, &original)? {
         bail!("storage and saves paths must not be nested");
     }
-    if fsops::is_reparse_point(&original) {
+    if fsops::is_reparse_point(&original)? {
         bail!("path is already a link: {}", original.display());
     }
 
@@ -104,7 +106,9 @@ pub fn scan_links(links: &[SaveItem]) -> VerifyReport {
             continue;
         }
         let link = Path::new(&save.link);
-        match fsops::attributes_or_null(link) {
+        // Verify is advisory: an unreadable path is treated like a missing one and
+        // Restore will surface the real error if the user retries.
+        match fsops::attributes(link).ok().flatten() {
             None => report.restorable.push(save.clone()),
             Some(attributes) if !attributes.is_reparse_point || !attributes.is_directory => {
                 report.conflicts.push(save.clone());
@@ -151,7 +155,7 @@ pub fn restore(database: &mut LinkDatabase, item: &SaveItem, db_path: &Path) -> 
     let link_parent = link.parent().context("link path has no parent directory")?;
     fsops::check_write_permission(link_parent)?;
     if target.is_dir() {
-        if fsops::is_reparse_point(&target) {
+        if fsops::is_reparse_point(&target)? {
             bail!(
                 "storage path is a link; refusing to move it: {}",
                 target.display()
@@ -182,7 +186,7 @@ pub fn unbind(database: &mut LinkDatabase, item: &SaveItem, db_path: &Path) -> R
 
 pub fn destroy(database: &mut LinkDatabase, item: &SaveItem, db_path: &Path) -> Result<()> {
     let (link, target) = checked_paths(item)?;
-    if target.is_dir() && fsops::is_reparse_point(&target) {
+    if target.is_dir() && fsops::is_reparse_point(&target)? {
         bail!(
             "storage path is a link; refusing recursive delete: {}",
             target.display()

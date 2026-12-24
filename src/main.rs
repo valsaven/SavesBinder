@@ -61,6 +61,10 @@ fn main() {
                 .map(|hwnd| handle.update(move |state, _| state.hwnd = Some(hwnd)));
         })
         .on_window_geometry(|state, geometry, _| {
+            // Minimizing a normal window reports a zero size; keep the remembered dimensions.
+            if geometry.physical_size.0 == 0 || geometry.physical_size.1 == 0 {
+                return false;
+            }
             state.maximized = geometry.maximized || geometry.full_screen;
             if geometry.has_output && !state.maximized {
                 state.window_scale = geometry.scale_factor.max(0.01);
@@ -74,22 +78,41 @@ fn main() {
             false
         })
         .on_close(save_settings)
-        .on_ready(move |_| {
+        .on_ready(move |win| {
             let displays = rune::displays();
-            let Some(display) = displays
-                .iter()
-                .find(|display| display.primary)
-                .or_else(|| displays.first())
+            let saved = (startup_for_ready.window_x, startup_for_ready.window_y);
+            // Keep the window on the display where it was last placed.
+            let Some(display) = displays.iter().find(|display| {
+                let ((x, y), (width, height)) = display.work_area();
+                !startup_for_ready.center_on_startup
+                    && (x..x + width as i32).contains(&saved.0)
+                    && (y..y + height as i32).contains(&saved.1)
+            })
+            .or_else(|| displays.iter().find(|display| display.primary))
+            .or_else(|| displays.first())
             else {
                 return;
             };
-            let (x, y) = startup_position(
+            // The saved size is logical, but work_area uses physical pixels.
+            let (width, height) = clamped_window_size(&startup_for_ready);
+            let physical_size = (
+                (f64::from(width) * display.scale).round() as i32,
+                (f64::from(height) * display.scale).round() as i32,
+            );
+            let ((x, y), clamped) = startup_position(
                 display.work_area(),
-                clamped_window_size(&startup_for_ready),
+                physical_size,
                 startup_for_ready.center_on_startup,
-                (startup_for_ready.window_x, startup_for_ready.window_y),
+                saved,
             );
             startup_handle.set_position((x, y));
+            // Apply the work-area-clamped size so controls stay on screen.
+            if clamped != physical_size {
+                win.resize_instant((
+                    clamped.0 as f32 / display.scale as f32,
+                    clamped.1 as f32 / display.scale as f32,
+                ));
+            }
         })
         .init(move || AppState::new(settings_path, startup, window_handle));
     app.run();
@@ -119,7 +142,7 @@ fn startup_position(
     size: (i32, i32),
     center: bool,
     saved: (i32, i32),
-) -> (i32, i32) {
+) -> ((i32, i32), (i32, i32)) {
     let ((work_x, work_y), (work_width, work_height)) = work_area;
     let width = size
         .0
@@ -136,14 +159,17 @@ fn startup_position(
         saved
     };
     (
-        x.clamp(
-            work_x,
-            work_x + work_width.saturating_sub(width as u32) as i32,
+        (
+            x.clamp(
+                work_x,
+                work_x + work_width.saturating_sub(width as u32) as i32,
+            ),
+            y.clamp(
+                work_y,
+                work_y + work_height.saturating_sub(height as u32) as i32,
+            ),
         ),
-        y.clamp(
-            work_y,
-            work_y + work_height.saturating_sub(height as u32) as i32,
-        ),
+        (width, height),
     )
 }
 
@@ -151,11 +177,16 @@ fn refresh_window_position(state: &mut AppState) -> bool {
     #[cfg(windows)]
     {
         use windows_sys::Win32::Foundation::RECT;
-        use windows_sys::Win32::UI::WindowsAndMessaging::GetWindowRect;
+        use windows_sys::Win32::UI::WindowsAndMessaging::{GetWindowRect, IsIconic, IsZoomed};
 
         let Some(hwnd) = state.hwnd else {
             return false;
         };
+        // Maximized/minimized coordinates would overwrite the remembered normal-state position.
+        // SAFETY: hwnd belongs to this process and both calls only query window state.
+        if unsafe { IsIconic(hwnd as *mut _) != 0 || IsZoomed(hwnd as *mut _) != 0 } {
+            return false;
+        }
         let mut rect = RECT {
             left: 0,
             top: 0,
@@ -405,12 +436,18 @@ impl AppState {
         if !self.confirm_actions {
             return true;
         }
+        // Explicit buttons keep Cancel as the default focus so a repeated Enter
+        // cannot authorize an irreversible deletion.
         MessageDialog::warning(i18n::format(self.language, message_key, argument))
             .title(i18n::get(self.language, "confirm_title"))
-            .ok_cancel(
-                i18n::get(self.language, "dlg_yes"),
-                i18n::get(self.language, "dlg_cancel"),
-            )
+            .button(rune::MessageButton::destructive(i18n::get(
+                self.language,
+                "dlg_yes",
+            )))
+            .button(rune::MessageButton::cancel(i18n::get(
+                self.language,
+                "dlg_cancel",
+            )))
             .show()
             == Some(0)
     }
@@ -562,6 +599,11 @@ fn run_job(job: Job, language: Language) -> Result<Vec<String>> {
             database,
         } => {
             let mut loaded_database = LinkDatabase::load(&database)?;
+            // The displayed item may belong to a different database than the edited path.
+            anyhow::ensure!(
+                loaded_database.links.iter().any(|entry| entry.same_paths(&item)),
+                "selected entry is not in this database; reload the database before retrying"
+            );
             match kind {
                 ItemJob::Restore => operations::restore(&mut loaded_database, &item, &database)?,
                 ItemJob::Unbind => operations::unbind(&mut loaded_database, &item, &database)?,
@@ -1234,14 +1276,14 @@ mod tests {
 
     #[test]
     fn oversized_window_does_not_panic_during_position_clamping() {
-        let position = startup_position(((0, 0), (2560, 1400)), (5000, 5000), false, (100, 100));
-        assert_eq!(position, (0, 0));
+        let result = startup_position(((0, 0), (2560, 1400)), (5000, 5000), false, (100, 100));
+        assert_eq!(result, ((0, 0), (2560, 1400)));
     }
 
     #[test]
     fn saved_window_position_is_preserved() {
-        let position = startup_position(((0, 0), (2560, 1400)), (800, 600), false, (300, 200));
-        assert_eq!(position, (300, 200));
+        let result = startup_position(((0, 0), (2560, 1400)), (800, 600), false, (300, 200));
+        assert_eq!(result, ((300, 200), (800, 600)));
     }
 
     #[test]
@@ -1267,6 +1309,32 @@ mod tests {
             fs::read(&database_path).expect("read database"),
             b"not json"
         );
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn item_jobs_reject_entries_missing_from_the_database() {
+        let root = std::env::temp_dir().join(format!("savesbinder-stale-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        fs::create_dir_all(&root).expect("create root");
+        let database_path = root.join("links.json");
+        LinkDatabase::default()
+            .save(&database_path)
+            .expect("save database");
+
+        let result = run_job(
+            Job::Item {
+                kind: ItemJob::Unbind,
+                item: SaveItem::new(
+                    root.join("storage\\game").to_string_lossy(),
+                    root.join("original").to_string_lossy(),
+                ),
+                database: database_path.clone(),
+            },
+            Language::Ru,
+        );
+
+        assert!(result.is_err());
         let _ = fs::remove_dir_all(&root);
     }
 }

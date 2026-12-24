@@ -30,7 +30,7 @@ pub fn create(link_path: &Path, target_path: &Path) -> Result<()> {
     let result = create_reparse_point(&link, &target);
     if result.is_err() {
         // This is deliberately non-recursive: a junction must never be followed.
-        if let Some(attributes) = fsops::attributes_or_null(&link) {
+        if let Ok(Some(attributes)) = fsops::attributes(&link) {
             if attributes.is_directory {
                 let _ = std::fs::remove_dir(&link);
             }

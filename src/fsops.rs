@@ -69,30 +69,38 @@ pub fn path_exists(path: &Path) -> bool {
     fs::symlink_metadata(path).is_ok()
 }
 
-pub fn attributes_or_null(path: &Path) -> Option<PathAttributes> {
-    let metadata = fs::symlink_metadata(path).ok()?;
+/// Returns `Ok(None)` only when the path does not exist; other metadata errors propagate.
+pub fn attributes(path: &Path) -> Result<Option<PathAttributes>> {
+    let metadata = match fs::symlink_metadata(path) {
+        Ok(metadata) => metadata,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(error) => {
+            return Err(error)
+                .with_context(|| format!("cannot read metadata for {}", path.display()));
+        }
+    };
     #[cfg(windows)]
     {
         use std::os::windows::fs::MetadataExt;
         let attributes = metadata.file_attributes();
-        Some(PathAttributes {
+        Ok(Some(PathAttributes {
             is_directory: attributes & FILE_ATTRIBUTE_DIRECTORY != 0,
             is_file: attributes & FILE_ATTRIBUTE_DIRECTORY == 0,
             is_reparse_point: attributes & FILE_ATTRIBUTE_REPARSE_POINT != 0,
-        })
+        }))
     }
     #[cfg(not(windows))]
     {
-        Some(PathAttributes {
+        Ok(Some(PathAttributes {
             is_directory: metadata.is_dir(),
             is_file: metadata.is_file(),
             is_reparse_point: metadata.file_type().is_symlink(),
-        })
+        }))
     }
 }
 
-pub fn is_reparse_point(path: &Path) -> bool {
-    attributes_or_null(path).is_some_and(|attributes| attributes.is_reparse_point)
+pub fn is_reparse_point(path: &Path) -> Result<bool> {
+    Ok(attributes(path)?.is_some_and(|attributes| attributes.is_reparse_point))
 }
 
 pub fn validate_path(path: &Path) -> Result<()> {
@@ -120,7 +128,7 @@ pub fn validate_path(path: &Path) -> Result<()> {
         .map(Path::to_path_buf)
         .unwrap_or_default();
     while !current.as_os_str().is_empty() {
-        if attributes_or_null(&current).is_some_and(|attributes| attributes.is_reparse_point) {
+        if attributes(&current)?.is_some_and(|attributes| attributes.is_reparse_point) {
             bail!("path contains a reparse point: {}", current.display());
         }
         let Some(parent) = current.parent() else {
@@ -258,8 +266,8 @@ fn count_into(root: &Path, count: &mut u64, size: &mut u64) -> Result<()> {
         let path = entry.path();
         let metadata = fs::symlink_metadata(&path)
             .with_context(|| format!("cannot inspect {}", path.display()))?;
-        let attributes = attributes_or_null(&path)
-            .with_context(|| format!("cannot read attributes for {}", path.display()))?;
+        let attributes = attributes(&path)
+            ?.with_context(|| format!("cannot read attributes for {}", path.display()))?;
         // Never traverse a junction or another reparse point during a destructive operation.
         if attributes.is_reparse_point {
             continue;
@@ -330,7 +338,7 @@ pub fn move_directory_safe(
 }
 
 pub fn try_delete_directory(path: &Path) {
-    let Some(attributes) = attributes_or_null(path) else {
+    let Ok(Some(attributes)) = attributes(path) else {
         return;
     };
     if attributes.is_reparse_point {
@@ -347,7 +355,7 @@ pub fn try_delete_directory(path: &Path) {
 }
 
 pub fn remove_link(path: &Path) -> Result<()> {
-    let Some(attributes) = attributes_or_null(path) else {
+    let Some(attributes) = attributes(path)? else {
         return Ok(());
     };
     if attributes.is_reparse_point {
@@ -399,8 +407,8 @@ fn copy_directory(source: &Path, destination: &Path, resolve_conflicts: bool) ->
     {
         let entry = entry?;
         let source_path = entry.path();
-        let attributes = attributes_or_null(&source_path)
-            .with_context(|| format!("cannot inspect {}", source_path.display()))?;
+        let attributes = attributes(&source_path)
+            ?.with_context(|| format!("cannot inspect {}", source_path.display()))?;
         if attributes.is_reparse_point {
             bail!(
                 "refusing to copy a reparse point: {}",
@@ -473,6 +481,17 @@ mod tests {
             b"save data"
         );
         assert!(backup_path.exists());
+        try_delete_directory(&root);
+    }
+
+    #[test]
+    fn attributes_reports_none_only_for_missing_paths() {
+        let root = temp_directory("attributes");
+        assert_eq!(attributes(&root.join("missing")).expect("metadata readable"), None);
+        fs::create_dir(root.join("here")).expect("create dir");
+        assert!(attributes(&root.join("here"))
+            .expect("metadata readable")
+            .is_some());
         try_delete_directory(&root);
     }
 
