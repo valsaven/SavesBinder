@@ -204,10 +204,7 @@ pub fn check_disk_space(source: str, destination: str) -> () needs { std.sys.Fs,
 /// The `C:\\`-style volume root of an absolute path; the path itself when no prefix is found.
 priv fn drive_root(p: str) -> str {
     match try p.find(":") {
-        .Ok(i) => {
-            let root: str = p[0..i + 1]
-            root
-        },
+        .Ok(i) => p[0..i + 1].clone(),
         .Err(_) => p.clone(),
     }
 }

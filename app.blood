@@ -9,6 +9,14 @@ const ROW_H: f32 = 56.0
 const ROW_GAP: f32 = 8.0
 const WHEEL_STEP: f32 = 48.0
 
+/// The per-row action a confirmation or job runs.
+@derive(Copy)
+pub enum ItemAction {
+    Restore
+    Unbind
+    Destroy
+}
+
 pub enum Msg {
     DbField(ui.FieldChange)
     StorageField(ui.FieldChange)
@@ -23,8 +31,8 @@ pub enum Msg {
     BindRun
     Verify
     VerifyRun
-    Item { kind: u8, index: u64 }
-    ItemRun { kind: u8, index: u64 }
+    Item { action: ItemAction, index: u64 }
+    ItemRun { action: ItemAction, index: u64 }
     WheelPoll
     ScrollDrag { y: f32, height: f32 }
     ScrollEnd
@@ -226,11 +234,11 @@ pub fn handle(mut s: AppState, move msg: Msg, mut cmds: ui.Cmds<Msg>) needs { st
             if s.busy.is_empty() { request_verify(mut s, mut cmds) }
         },
         .VerifyRun => { perform_verify(mut s) },
-        .Item { kind, index } => {
-            if s.busy.is_empty() { request_item(mut s, kind, index, mut cmds) }
+        .Item { action, index } => {
+            if s.busy.is_empty() { request_item(mut s, action, index, mut cmds) }
         },
-        .ItemRun { kind, index } => {
-            perform_item(mut s, kind, index)
+        .ItemRun { action, index } => {
+            perform_item(mut s, action, index)
             s.busy = ""
         },
         .WheelPoll => {
@@ -338,23 +346,23 @@ priv fn request_verify(mut s: AppState, mut cmds: ui.Cmds<Msg>) -> () needs { st
     start_job(mut s, mut cmds, .VerifyRun, "progress_verify")
 }
 
-priv fn request_item(mut s: AppState, kind: u8, index: u64, mut cmds: ui.Cmds<Msg>) -> () {
+priv fn request_item(mut s: AppState, action: ItemAction, index: u64, mut cmds: ui.Cmds<Msg>) -> () {
     let items = filtered_saves(s)
     if index >= items.len() { return }
     if s.confirm_actions {
-        s.pending = match kind {
-            0 => .Restore { index },
-            1 => .Unbind { index },
-            _ => .Destroy { index },
+        s.pending = match action {
+            .Restore => .Restore { index },
+            .Unbind => .Unbind { index },
+            .Destroy => .Destroy { index },
         }
         return
     }
-    let progress = match kind {
-        0 => "progress_restore",
-        1 => "progress_unbind",
-        _ => "progress_destroy",
+    let progress = match action {
+        .Restore => "progress_restore",
+        .Unbind => "progress_unbind",
+        .Destroy => "progress_destroy",
     }
-    start_job(mut s, mut cmds, .ItemRun { kind, index }, progress)
+    start_job(mut s, mut cmds, .ItemRun { action, index }, progress)
 }
 
 priv fn confirm_yes(mut s: AppState, mut cmds: ui.Cmds<Msg>) -> () {
@@ -366,15 +374,15 @@ priv fn confirm_yes(mut s: AppState, mut cmds: ui.Cmds<Msg>) -> () {
         },
         .Restore { index } => {
             s.pending = .None
-            start_job(mut s, mut cmds, .ItemRun { kind: 0, index }, "progress_restore")
+            start_job(mut s, mut cmds, .ItemRun { action: .Restore, index }, "progress_restore")
         },
         .Unbind { index } => {
             s.pending = .None
-            start_job(mut s, mut cmds, .ItemRun { kind: 1, index }, "progress_unbind")
+            start_job(mut s, mut cmds, .ItemRun { action: .Unbind, index }, "progress_unbind")
         },
         .Destroy { index } => {
             s.pending = .None
-            start_job(mut s, mut cmds, .ItemRun { kind: 2, index }, "progress_destroy")
+            start_job(mut s, mut cmds, .ItemRun { action: .Destroy, index }, "progress_destroy")
         },
     }
 }
@@ -424,7 +432,7 @@ priv fn perform_verify(mut s: AppState) -> () needs { std.sys.Fs, std.sys.FsSys,
     }
 }
 
-priv fn perform_item(mut s: AppState, kind: u8, index: u64) -> () needs { std.sys.Fs, std.sys.FsSys, std.os.Libc, win.WinSys } {
+priv fn perform_item(mut s: AppState, action: ItemAction, index: u64) -> () needs { std.sys.Fs, std.sys.FsSys, std.os.Libc, win.WinSys } {
     let items = filtered_saves(s)
     if index >= items.len() {
         s.busy = ""
@@ -441,10 +449,10 @@ priv fn perform_item(mut s: AppState, kind: u8, index: u64) -> () needs { std.sy
         if !(database.links.any { entry => entry.same_paths(item) }) {
             fail op("selected entry is not in this database; reload the database before retrying")
         }
-        match kind {
-            0 => restore(mut database, item, db)?,
-            1 => unbind(mut database, item, db)?,
-            _ => destroy(mut database, item, db)?,
+        match action {
+            .Restore => restore(mut database, item, db)?,
+            .Unbind => unbind(mut database, item, db)?,
+            .Destroy => destroy(mut database, item, db)?,
         }
         ""
     } catch {
@@ -452,17 +460,17 @@ priv fn perform_item(mut s: AppState, kind: u8, index: u64) -> () needs { std.sy
     }
     load_links(mut s)
     if outcome.is_empty() {
-        let key = match kind {
-            0 => "success_restore",
-            1 => "success_unbind",
-            _ => "success_destroy",
+        let key = match action {
+            .Restore => "success_restore",
+            .Unbind => "success_unbind",
+            .Destroy => "success_destroy",
         }
         set_status(mut s, false, get(s.language, key))
     } else {
-        let key = match kind {
-            0 => "err_restore",
-            1 => "err_unbind",
-            _ => "err_destroy",
+        let key = match action {
+            .Restore => "err_restore",
+            .Unbind => "err_unbind",
+            .Destroy => "err_destroy",
         }
         set_status(mut s, true, format(s.language, key, outcome))
     }

@@ -109,7 +109,7 @@ priv fn save_row(s: AppState, index: u64, item: SaveItem, mut v: ui.View<Msg>, t
                 pad: ui.Insets.xy(8.0, 4.0),
                 focus_for: btn_id.child("restore-${index}"),
             })
-            v.button_box("restore-${index}", get(s.language, "btn_restore"), .Hug, .Fixed(26.0), restore_st, .Item { kind: 0, index })
+            v.button_box("restore-${index}", get(s.language, "btn_restore"), .Hug, .Fixed(26.0), restore_st, .Item { action: .Restore, index })
             let unbind_st = v.style(ui.Style {
                 font: btn_font,
                 bg: .Some(ui.Color.from_rgb(0x303033u32, 1.0)),
@@ -119,7 +119,7 @@ priv fn save_row(s: AppState, index: u64, item: SaveItem, mut v: ui.View<Msg>, t
                 pad: ui.Insets.xy(8.0, 4.0),
                 focus_for: btn_id.child("unbind-${index}"),
             })
-            v.button_box("unbind-${index}", get(s.language, "btn_unbind"), .Hug, .Fixed(26.0), unbind_st, .Item { kind: 1, index })
+            v.button_box("unbind-${index}", get(s.language, "btn_unbind"), .Hug, .Fixed(26.0), unbind_st, .Item { action: .Unbind, index })
             let destroy_st = v.style(ui.Style {
                 font: btn_font,
                 bg: .Some(danger),
@@ -130,7 +130,7 @@ priv fn save_row(s: AppState, index: u64, item: SaveItem, mut v: ui.View<Msg>, t
                 pad: ui.Insets.xy(8.0, 4.0),
                 focus_for: btn_id.child("destroy-${index}"),
             })
-            v.button_box("destroy-${index}", get(s.language, "btn_destroy"), .Hug, .Fixed(26.0), destroy_st, .Item { kind: 2, index })
+            v.button_box("destroy-${index}", get(s.language, "btn_destroy"), .Hug, .Fixed(26.0), destroy_st, .Item { action: .Destroy, index })
         })
         let tip = if v.is_hovered(row_id.child("restore-${index}")) {
             get(s.language, "hint_restore")
