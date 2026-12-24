@@ -55,6 +55,7 @@ The database uses the compatible format `{ "links": [ { "target": "...", "link":
 git clone https://github.com/valsaven/SavesBinder.git
 cd SavesBinder
 blood build --dev savesbinder.main -o savesbinder.exe
+.\Assets\embed-icon.ps1
 ```
 
 Run `savesbinder.exe`.

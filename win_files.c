@@ -74,6 +74,65 @@ void savesb_wheel_hook_start(void) {
     }
 }
 
+static BOOL savesb_find_ui_window(HWND hwnd, LPARAM found) {
+    DWORD pid = 0;
+    GetWindowThreadProcessId(hwnd, &pid);
+    if (pid != GetCurrentProcessId() || !IsWindowVisible(hwnd)) { return TRUE; }
+    *(uint64_t *)found = (uint64_t)(uintptr_t)hwnd;
+    return FALSE;
+}
+
+// HWND of this process's visible top-level window, or 0 while the UI window does not exist.
+uint64_t savesb_main_window(void) {
+    uint64_t found = 0;
+    EnumWindows(savesb_find_ui_window, (LPARAM)&found);
+    return found;
+}
+
+// Points the window at the executable's icon resource (RT_GROUP_ICON id 1) so the
+// taskbar and title bar show the application icon. A no-op when the resource is absent.
+void savesb_set_app_icon(uint64_t hwnd) {
+    if (hwnd == 0) { return; }
+    HICON icon = (HICON)LoadImageW(GetModuleHandleW(NULL), MAKEINTRESOURCEW(1), IMAGE_ICON, 0, 0, LR_SHARED);
+    if (icon == NULL) { return; }
+    HWND window = (HWND)(uintptr_t)hwnd;
+    SendMessageW(window, WM_SETICON, ICON_BIG, (LPARAM)icon);
+    SendMessageW(window, WM_SETICON, ICON_SMALL, (LPARAM)icon);
+}
+
+// Current screen position of `hwnd`; zeroed when it cannot be read or the window is
+// maximized, where the frame rect is not a usable restore position.
+void savesb_get_window_pos(uint64_t hwnd, int32_t *x, int32_t *y) {
+    *x = 0;
+    *y = 0;
+    RECT rect;
+    HWND window = (HWND)(uintptr_t)hwnd;
+    if (hwnd == 0 || IsZoomed(window) || !GetWindowRect(window, &rect)) { return; }
+    *x = rect.left;
+    *y = rect.top;
+}
+
+// Places `hwnd` centred in the work area when `center` is set or no position was saved,
+// otherwise at the saved position. Centring uses the real window size, frame included.
+void savesb_place_window(uint64_t hwnd, int32_t x, int32_t y, int32_t center) {
+    if (hwnd == 0) { return; }
+    int32_t nx = x;
+    int32_t ny = y;
+    if (center || (x == 0 && y == 0)) {
+        RECT area;
+        RECT self;
+        if (!SystemParametersInfoW(SPI_GETWORKAREA, 0, &area, 0)) { return; }
+        if (!GetWindowRect((HWND)(uintptr_t)hwnd, &self)) { return; }
+        int32_t w = self.right - self.left;
+        int32_t h = self.bottom - self.top;
+        nx = area.left + ((area.right - area.left - w) / 2);
+        ny = area.top + ((area.bottom - area.top - h) / 2);
+        if (nx < area.left) { nx = area.left; }
+        if (ny < area.top) { ny = area.top; }
+    }
+    SetWindowPos((HWND)(uintptr_t)hwnd, NULL, nx, ny, 0, 0, SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE);
+}
+
 // Consumed wheel detents since the last poll; positive scrolls down.
 int32_t savesb_wheel_poll(void) {
     int32_t detents = g_wheel_detents;

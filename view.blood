@@ -178,6 +178,12 @@ priv fn settings_panel(s: AppState, mut v: ui.View<Msg>, t: ui.Theme) {
             { move c => Msg.HeightField(move c) },
         )
         v.button_styled("apply", get(s.language, "apply"), active_st, .ApplySize)
+        v.button_styled(
+            "position",
+            get(s.language, if s.center_on_startup { "settings_position_center" } else { "settings_position_previous" }),
+            idle_st,
+            .ToggleCenter,
+        )
     })
 }
 

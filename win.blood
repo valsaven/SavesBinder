@@ -44,6 +44,10 @@ pub shareable extern service WinSys {
     fn get_foreground_window() -> u64 = "GetForegroundWindow"
     fn savesb_wheel_hook_start() = "savesb_wheel_hook_start"
     fn savesb_wheel_poll() -> i32 = "savesb_wheel_poll"
+    fn savesb_main_window() -> u64 = "savesb_main_window"
+    fn savesb_set_app_icon(hwnd: u64) = "savesb_set_app_icon"
+    fn savesb_get_window_pos(hwnd: u64, mut x: i32, mut y: i32) = "savesb_get_window_pos"
+    fn savesb_place_window(hwnd: u64, x: i32, y: i32, center: i32) = "savesb_place_window"
 }
 
 /// NUL-terminated UTF-16 copy of `s`, ready to hand to a `*W` entry point.

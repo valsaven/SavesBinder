@@ -32,6 +32,7 @@ pub enum Msg {
     OpenSettings
     ToggleLanguage
     ToggleConfirm
+    ToggleCenter
     ApplySize
     DismissStatus
     ConfirmYes
@@ -70,8 +71,11 @@ pub struct AppState {
     pub settings_path: str
     pub window_w: f32
     pub window_h: f32
+    pub win_x: i32
+    pub win_y: i32
     pub scroll_offset: f32 = 0.0
     pub scroll_dragging: bool = false
+    priv window_placed: bool = false
 }
 
 pub fn app_state(settings: AppSettings, settings_path: str) -> AppState needs { std.sys.Fs, std.sys.FsSys, win.WinSys } {
@@ -97,6 +101,8 @@ pub fn app_state(settings: AppSettings, settings_path: str) -> AppState needs { 
         settings_path: settings_path.clone(),
         window_w: width.to_f32(),
         window_h: height.to_f32(),
+        win_x: settings.window_x,
+        win_y: settings.window_y,
     }
     ui.TextField.set(mut state.db_file, settings.db_file_path)
     ui.TextField.set(mut state.storage, settings.storage_path)
@@ -158,8 +164,8 @@ priv fn current_settings(s: AppState) -> AppSettings {
         storage_path: s.storage.value.trim(),
         saves_path: s.saves_path.value.trim(),
         language: Language.code(s.language),
-        window_x: 0,
-        window_y: 0,
+        window_x: s.win_x,
+        window_y: s.win_y,
         window_width: s.window_w.to_i32(),
         window_height: s.window_h.to_i32(),
         is_maximized: false,
@@ -228,6 +234,7 @@ pub fn handle(mut s: AppState, move msg: Msg, mut cmds: ui.Cmds<Msg>) needs { st
             s.busy = ""
         },
         .WheelPoll => {
+            if !s.window_placed { place_window(mut s) }
             let detents = win.WinSys.savesb_wheel_poll()
             if detents != 0 {
                 let content = list_content_height(s)
@@ -263,6 +270,10 @@ pub fn handle(mut s: AppState, move msg: Msg, mut cmds: ui.Cmds<Msg>) needs { st
             s.confirm_actions = !s.confirm_actions
             save_settings_now(s)
         },
+        .ToggleCenter => {
+            s.center_on_startup = !s.center_on_startup
+            save_settings_now(s)
+        },
         .ApplySize => {
             apply_size(mut s)
         },
@@ -271,6 +282,16 @@ pub fn handle(mut s: AppState, move msg: Msg, mut cmds: ui.Cmds<Msg>) needs { st
         .ConfirmNo => { s.pending = .None },
         .Noop => {},
         .Quit => {
+            let hwnd = win.WinSys.savesb_main_window()
+            if hwnd != 0 {
+                let x: i32 = 0
+                let y: i32 = 0
+                win.WinSys.savesb_get_window_pos(hwnd, mut x, mut y)
+                if x != 0 || y != 0 {
+                    s.win_x = x
+                    s.win_y = y
+                }
+            }
             save_settings_now(s)
             cmds.quit()
         },
@@ -445,6 +466,16 @@ priv fn perform_item(mut s: AppState, kind: u8, index: u64) -> () needs { std.sy
         }
         set_status(mut s, true, format(s.language, key, outcome))
     }
+}
+
+/// Gives the UI window its icon and puts it where the user left it, or centred when the
+/// setting asks for that or nothing was saved. Runs once, on the first wheel poll.
+priv fn place_window(mut s: AppState) -> () needs { win.WinSys } {
+    let hwnd = win.WinSys.savesb_main_window()
+    if hwnd == 0 { return }
+    s.window_placed = true
+    win.WinSys.savesb_set_app_icon(hwnd)
+    win.WinSys.savesb_place_window(hwnd, s.win_x, s.win_y, if s.center_on_startup { 1 } else { 0 })
 }
 
 priv fn apply_size(mut s: AppState) -> () needs { std.sys.Fs, std.sys.FsSys, std.os.Libc, win.WinSys } {
