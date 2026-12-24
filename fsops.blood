@@ -1,0 +1,379 @@
+namespace savesbinder
+
+/// An operation failure carrying a human-readable message for the UI status bar.
+@derive(std.Show)
+pub struct OpError {
+    pub message: str
+}
+
+@derive(std.Show)
+pub struct PathAttributes {
+    pub is_directory: bool
+    pub is_file: bool
+    pub is_reparse_point: bool
+}
+
+priv const FILE_ATTRIBUTE_DIRECTORY: u32 = 0x10
+priv const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x400
+priv const WIN_INVALID_HANDLE_VALUE: u32 = 4294967295
+priv const ERROR_FILE_NOT_FOUND: u32 = 2
+priv const ERROR_PATH_NOT_FOUND: u32 = 3
+
+priv const PROTECTED_PATHS: [str; 9] = [
+    "c:\\windows",
+    "c:\\program files",
+    "c:\\program files (x86)",
+    "c:\\programdata",
+    "c:\\users\\all users",
+    "c:\\users\\default",
+    "c:\\users\\public",
+    "c:\\$$recycle.bin",
+    "c:\\system volume information",
+]
+
+priv fn op(move message: str) -> OpError {
+    OpError { message }
+}
+
+priv fn with_separator(path: str) -> str {
+    if path.ends_with("\\") { path.clone() } else { "${path}\\" }
+}
+
+/// Backslash display form used for comparisons and database records.
+pub fn path_text(p: str) -> str {
+    p.replace("/", "\\")
+}
+
+pub fn paths_equal(first: str, second: str) -> bool {
+    std.text.ascii_lower_str(path_text(first)) == std.text.ascii_lower_str(path_text(second))
+}
+
+/// Absolute, lexically normalized path. Relative inputs resolve against the working directory
+/// without following reparse points, so junction parents stay visible to `validate_path`.
+pub fn normalize(p: str) -> str needs { std.sys.Fs, std.sys.FsSys } fails { OpError } {
+    let flavor = std.path.host_flavor()
+    if std.path.is_abs_in(flavor, p) {
+        return std.path.normalize_in(flavor, p)
+    }
+    let cwd = try { std.sys.cwd()? } catch { std.sys.IoError { .. } => fail op("cannot read the working directory") }
+    std.path.normalize_in(flavor, std.path.join_in(flavor, cwd, p))
+}
+
+/// Path metadata, or `.None` when the path does not exist. Metadata errors other than
+/// "not found" propagate instead of masquerading as absence.
+pub fn attributes(p: str) -> Option<PathAttributes> needs { win.WinSys } fails { OpError } {
+    let units = win.wide_units(p)
+    let attrs = win.WinSys.get_file_attributes_w(units.view_of())
+    if attrs != WIN_INVALID_HANDLE_VALUE {
+        return .Some(PathAttributes {
+            is_directory: attrs & FILE_ATTRIBUTE_DIRECTORY != 0,
+            is_file: attrs & FILE_ATTRIBUTE_DIRECTORY == 0,
+            is_reparse_point: attrs & FILE_ATTRIBUTE_REPARSE_POINT != 0,
+        })
+    }
+    let code = win.WinSys.get_last_error()
+    if code == ERROR_FILE_NOT_FOUND || code == ERROR_PATH_NOT_FOUND { .None }
+    else {
+        fail op("cannot read attributes for ${p} (win32 error ${code})")
+    }
+}
+
+pub fn path_exists(p: str) -> bool needs { win.WinSys } fails { OpError } {
+    attributes(p)?.is_some()
+}
+
+pub fn is_reparse_point(p: str) -> bool needs { win.WinSys } fails { OpError } {
+    attributes(p)? is .Some(a) && a.is_reparse_point
+}
+
+/// Rejects drive roots, protected system directories, and paths whose parents contain
+/// a reparse point. The path itself may be a junction during restore/unbind.
+pub fn validate_path(p: str) -> () needs { std.sys.Fs, std.sys.FsSys, win.WinSys } fails { OpError } {
+    let flavor = std.path.host_flavor()
+    let clean = normalize(p)?
+    if std.path.is_root_in(flavor, clean) {
+        fail op("path is a drive root: ${p}")
+    }
+    let lower = std.text.ascii_lower_str(path_text(clean))
+    for protected in PROTECTED_PATHS {
+        if lower == protected || lower.starts_with("${protected}\\") {
+            fail op("path is a protected system directory: ${p}")
+        }
+    }
+    let current = std.path.parent_in(flavor, clean) ?? ""
+    loop {
+        if current.is_empty() { break }
+        if attributes(current)? is .Some(a) && a.is_reparse_point {
+            fail op("path contains a reparse point: ${current}")
+        }
+        let parent = std.path.parent_in(flavor, current) ?? ""
+        if parent == current { break }
+        current = parent
+    }
+}
+
+pub fn is_reachable_directory(p: str) -> bool needs { std.sys.Fs } {
+    match try std.sys.Fs.list(p) {
+        .Ok(_) => true,
+        .Err(e) => e.kind is .Denied,
+    }
+}
+
+pub fn is_nested_path(first: str, second: str) -> bool needs { std.sys.Fs, std.sys.FsSys } fails { OpError } {
+    let a = std.text.ascii_lower_str(path_text(normalize(first)?))
+    let b = std.text.ascii_lower_str(path_text(normalize(second)?))
+    if a == b { return true }
+    with_separator(a).starts_with(with_separator(b))
+        || with_separator(b).starts_with(with_separator(a))
+}
+
+/// Fails when the directory (or the parent of a file path) cannot host a new file.
+pub fn check_write_permission(p: str) -> () needs { std.sys.Fs, std.sys.FsSys, std.os.Libc, win.WinSys } fails { OpError } {
+    let absolute = normalize(p)?
+    let directory = if attributes(absolute)? is .Some(a) && a.is_directory {
+        absolute
+    } else {
+        std.path.parent_in(std.path.host_flavor(), absolute) ?? ""
+    }
+    if directory.is_empty() || !path_exists(directory)? {
+        fail op("directory not found: ${directory}")
+    }
+    let probe = std.path.join_in(std.path.host_flavor(), directory, ".write_test_${unique_id()}.tmp")
+    let fd = try { std.sys.Fs.open(probe, std.sys.OpenHow.CreateNew)? } catch {
+        e => fail op("cannot create write probe ${probe}: $e")
+    }
+    std.sys.Fs.close_quiet(fd)
+    try { std.os.unlink(probe)? } catch {
+        _ => fail op("cannot remove write probe ${probe}"),
+    }
+}
+
+pub fn count_files_and_size(root: str) -> (u64, u64) needs { std.sys.Fs, win.WinSys } fails { OpError } {
+    let count: u64 = 0
+    let size: u64 = 0
+    count_into(root, mut count, mut size)?
+    (count, size)
+}
+
+priv fn count_into(root: str, mut count: u64, mut size: u64) -> () needs { std.sys.Fs, win.WinSys } fails { OpError } {
+    let entries = try { std.sys.Fs.list(root)? } catch {
+        e => fail op("cannot enumerate ${root}: $e")
+    }
+    for entry in entries {
+        let path = std.path.join_in(std.path.host_flavor(), root, entry.name)
+        let a = match attributes(path)? {
+            .Some(a) => a,
+            .None => fail op("cannot read attributes for ${path}"),
+        }
+        // Never traverse a junction or another reparse point during a destructive operation.
+        if a.is_reparse_point { continue }
+        if a.is_directory {
+            count_into(path, mut count, mut size)?
+        } else if a.is_file {
+            let stat = try { std.sys.Fs.lstat(path)? } catch {
+                e => fail op("cannot inspect ${path}: $e")
+            }
+            count += 1
+            size += stat.len
+        }
+    }
+}
+
+/// Free bytes on the volume holding `root`, or `.None` when it cannot be queried.
+pub fn available_free_space(root: str) -> Option<u64> needs { win.WinSys } {
+    let units = win.wide_units(root)
+    let free: u64 = 0
+    let ok = win.WinSys.get_disk_free_space_ex_w(
+        units.view_of(),
+        mut free,
+        0u64,
+        0u64,
+    )
+    if ok != 0 { .Some(free) } else { .None }
+}
+
+pub fn check_disk_space(source: str, destination: str) -> () needs { std.sys.Fs, win.WinSys } fails { OpError } {
+    let (_, size) = count_files_and_size(source)?
+    if size == 0 { return }
+    let root = drive_root(destination)
+    if available_free_space(root) is .Some(free) && free < size {
+        fail op("insufficient disk space: need ${size} bytes, available ${free} bytes")
+    }
+}
+
+/// The `C:\\`-style volume root of an absolute path; the path itself when no prefix is found.
+priv fn drive_root(p: str) -> str {
+    match try p.find(":") {
+        .Ok(i) => {
+            let root: str = p[0..i + 1]
+            root
+        },
+        .Err(_) => p.clone(),
+    }
+}
+
+pub fn generate_unique_name(p: str) -> str needs { win.WinSys } fails { OpError } {
+    if !path_exists(p)? { return p.clone() }
+    let flavor = std.path.host_flavor()
+    let directory = std.path.parent_in(flavor, p) ?? ""
+    let name = try { std.path.file_name_in(flavor, p)? } catch {
+        std.NotFound { .. } => ""
+    }
+    let ext = std.path.extension_in(flavor, p) ?? ""
+    let stem: str = name.clone()
+    if !ext.is_empty() {
+        let cut: u64 = name.len() - ext.len() - 1
+        stem = name[0..cut].clone()
+    }
+    let suffix = if ext.is_empty() { "" } else { ".${ext}" }
+    let index: u64 = 1
+    loop {
+        let candidate = std.path.join_in(flavor, directory, "${stem} (${index})${suffix}")
+        if !path_exists(candidate)? { return candidate }
+        index += 1
+    }
+}
+
+/// Copies `source` to `destination` with a verified backup, then removes the source.
+/// Returns the backup path. On failure the destination is cleaned up and the source
+/// is restored from the backup when possible.
+pub fn move_directory_safe(source: str, destination: str, backup_root: str) -> str needs { std.sys.Fs, std.sys.FsSys, std.os.Libc, win.WinSys } fails { OpError } {
+    let backup_path = backup_directory(source, backup_root)?
+    try { copy_and_verify(source, destination)? } catch {
+        e => {
+            try_delete_directory(destination)
+            try_delete_directory(backup_path)
+            fail e
+        },
+    }
+    try { std.os.remove_all(source)? } catch {
+        _ => {
+            // The source may be partially removed; restore it from the backup when possible.
+            try_delete_directory(destination)
+            try_delete_directory(source)
+            try { copy_directory(backup_path, source, false)? } catch {
+                e2 => fail op("cannot remove source ${source}; rollback also failed: $e2")
+            }
+            try_delete_directory(backup_path)
+            fail op("cannot remove source ${source}")
+        },
+    }
+    backup_path
+}
+
+priv fn copy_and_verify(source: str, destination: str) -> () needs { std.sys.Fs, win.WinSys } fails { OpError } {
+    copy_directory(source, destination, true)?
+    verify_move_integrity(source, destination)?
+}
+
+priv fn backup_directory(source: str, backup_root: str) -> str needs { std.sys.Fs, std.sys.FsSys, std.os.Libc, win.WinSys } fails { OpError } {
+    try { std.sys.Fs.make_dir_all(backup_root)? } catch {
+        e => fail op("cannot create backup root ${backup_root}: $e")
+    }
+    let source_path = normalize(source)?
+    let name = std.path.file_name_in(std.path.host_flavor(), source_path) ?? "saves"
+    let backup_path = "${backup_root}\\${name}_${unique_id()}"
+    try { copy_directory(source, backup_path, false)? } catch {
+        e => {
+            try_delete_directory(backup_path)
+            fail e
+        },
+    }
+    backup_path
+}
+
+priv fn copy_directory(source: str, destination: str, resolve_conflicts: bool) -> () needs { std.sys.Fs, win.WinSys } fails { OpError } {
+    let flavor = std.path.host_flavor()
+    try { std.sys.Fs.make_dir_all(destination)? } catch {
+        e => fail op("cannot create destination ${destination}: $e")
+    }
+    let entries = try { std.sys.Fs.list(source)? } catch {
+        e => fail op("cannot enumerate ${source}: $e")
+    }
+    for entry in entries {
+        let source_path = std.path.join_in(flavor, source, entry.name)
+        let a = match attributes(source_path)? {
+            .Some(a) => a,
+            .None => fail op("cannot inspect ${source_path}"),
+        }
+        if a.is_reparse_point {
+            fail op("refusing to copy a reparse point: ${source_path}")
+        }
+        let target_path = std.path.join_in(flavor, destination, entry.name)
+        if resolve_conflicts && path_exists(target_path)? {
+            target_path = generate_unique_name(target_path)?
+        }
+        if a.is_directory {
+            copy_directory(source_path, target_path, resolve_conflicts)?
+        } else if a.is_file {
+            try { std.sys.Fs.copy_file(source_path, target_path)? } catch {
+                e => fail op("cannot copy ${source_path} to ${target_path}: $e")
+            }
+        }
+    }
+}
+
+priv fn verify_move_integrity(source: str, destination: str) -> () needs { std.sys.Fs, win.WinSys } fails { OpError } {
+    let (source_count, source_size) = count_files_and_size(source)?
+    let (destination_count, destination_size) = count_files_and_size(destination)?
+    if source_count != destination_count {
+        fail op("file count mismatch: source=${source_count}, destination=${destination_count}")
+    }
+    if source_size != destination_size {
+        fail op("size mismatch: source=${source_size}, destination=${destination_size}")
+    }
+}
+
+/// Removes a junction, link, or empty directory at `p`; a missing path succeeds.
+/// Refuses a real non-empty path so destructive operations never eat live data.
+pub fn remove_link(p: str) -> () needs { std.sys.Fs, std.os.Libc, win.WinSys } fails { OpError } {
+    match attributes(p)? {
+        .None => {},
+        .Some(a) => {
+            if a.is_reparse_point {
+                if a.is_directory {
+                    try { std.os.rmdir(p)? } catch {
+                        _ => fail op("cannot remove junction ${p}")
+                    }
+                } else {
+                    try { std.os.unlink(p)? } catch {
+                        _ => fail op("cannot remove link ${p}")
+                    }
+                }
+                return
+            }
+            let listed = try { std.sys.Fs.list(p)? } catch { _ => [] }
+            if a.is_directory && listed.len() == 0 {
+                try { std.os.rmdir(p)? } catch {
+                    _ => fail op("cannot remove empty directory ${p}")
+                }
+                return
+            }
+            fail op("refusing to delete a real non-empty path: ${p}")
+        },
+    }
+}
+
+/// Best-effort removal used by rollback paths; never fails.
+pub fn try_delete_directory(p: str) -> () needs { std.os.Libc, win.WinSys } {
+    match attributes(p) ?? .None {
+        .None => {},
+        .Some(a) => {
+            if a.is_reparse_point {
+                if a.is_directory {
+                    std.os.rmdir(p) ?? ()
+                } else {
+                    std.os.unlink_quiet(p)
+                }
+            } else if a.is_directory {
+                std.os.remove_all(p) ?? ()
+            } else if a.is_file {
+                std.os.unlink_quiet(p)
+            }
+        },
+    }
+}
+
+priv fn unique_id() -> u64 {
+    std.perf.now_ns()
+}

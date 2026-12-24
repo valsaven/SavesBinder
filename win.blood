@@ -1,0 +1,46 @@
+namespace savesbinder.win
+
+/// Kernel32 entry points used for NTFS junctions, path metadata and disk space.
+/// Pointer/handle arguments are plain `u64` (0 = NULL); failures are reported by
+/// `get_last_error`, never by the return code alone.
+@target(os: "windows")
+pub extern service WinSys {
+    fn get_last_error() -> u32 = "GetLastError"
+    fn close_handle(handle: u64) -> i32 = "CloseHandle"
+    fn get_file_attributes_w(@ptr path: [u16]) -> u32 = "GetFileAttributesW"
+    fn create_file_w(
+        @ptr name: [u16],
+        desired_access: u32,
+        share_mode: u32,
+        security_attributes: u64,
+        creation_disposition: u32,
+        flags_and_attributes: u32,
+        template_file: u64,
+    ) -> u64 = "CreateFileW"
+    fn device_io_control(
+        file: u64,
+        code: u32,
+        @ptr in_buffer: [u8],
+        in_size: u32,
+        out_buffer: u64,
+        out_size: u32,
+        mut returned: u32,
+        overlapped: u64,
+    ) -> i32 = "DeviceIoControl"
+    fn get_disk_free_space_ex_w(
+        @ptr directory_name: [u16],
+        mut free_bytes_available: u64,
+        total_free_bytes: u64,
+        total_bytes: u64,
+    ) -> i32 = "GetDiskFreeSpaceExW"
+}
+
+/// NUL-terminated UTF-16 copy of `s`, ready to hand to a `*W` entry point.
+/// Keep the returned buffer alive across the call.
+pub fn wide_units(s: str) -> Vec<u16> {
+    let units = std.utf16.utf8_to_utf16(s)
+    let with_nul = Vec.with_capacity<u16>(units.len() + 1)
+    for u in units { with_nul.push(u) }
+    with_nul.push(0u16)
+    with_nul
+}

@@ -3,6 +3,11 @@
 /settings.json
 *.rs.bk
 
+# Blood
+/blood-dev/
+/.blood/
+*.exe
+
 # OS junk
 Thumbs.db
 ehthumbs.db
