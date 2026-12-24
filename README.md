@@ -1,6 +1,6 @@
 # SavesBinder
 
-**Version 3.0.0**
+**Version 3.0.1**
 
 [![Platform](https://img.shields.io/badge/Platform-Windows%2010%2F11-blue.svg)](https://www.microsoft.com/windows)
 [![Rust](https://img.shields.io/badge/Rust-1.0-orange.svg)](https://www.rust-lang.org/)

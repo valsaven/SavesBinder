@@ -5,6 +5,16 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [3.0.1] - 2026-12-24
+
+### Fixed
+
+- Unbind and metadata operations no longer report success when file attributes are unreadable; errors other than "not found" now propagate instead of being treated as a missing junction.
+- The confirmation dialog now keeps Cancel as the default button, so a repeated Enter cannot authorize an irreversible deletion.
+- Restore, Unbind, and Destroy reject a displayed entry that is missing from the freshly loaded database instead of acting on a stale item.
+- Bind rejects junction-based storage targets up front, matching the checks Restore, Unbind, and Destroy already performed.
+- Window state: minimized windows no longer overwrite saved dimensions, maximized/minimized states no longer overwrite saved coordinates, saved positions are restored on the original display, and oversized windows are clamped to the work area on startup (DPI-aware).
+
 ## [3.0.0] - 2026-12-21
 
 ### Changed
