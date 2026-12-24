@@ -141,7 +141,7 @@ pub fn list_content_height(s: AppState) -> f32 {
     if items.len() == 0 { 0.0 } else { items.len().to_f32() * (ROW_H + ROW_GAP) - ROW_GAP }
 }
 
-/// List viewport height estimate: window height minus the bottom panel and status bar.
+/// List viewport height estimate: window height minus the bottom panel.
 pub fn viewport_height(s: AppState) -> f32 {
     (s.window_h - 250.0).max(120.0)
 }
