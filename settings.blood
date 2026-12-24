@@ -128,7 +128,7 @@ priv fn json_str(cursor: std.json.Cursor) -> Option<str> {
         std.json.Bad { .. } => return .None,
     }
     if kind is .Str {
-        .Some(try { cursor.as_str()? } catch { _ => return .None })
+        .Some(try { cursor.as_str()? } catch { std.json.Bad { .. } => return .None })
     } else {
         .None
     }
@@ -153,7 +153,7 @@ priv fn json_bool(cursor: std.json.Cursor) -> Option<bool> {
         std.json.Bad { .. } => return .None,
     }
     if kind is .Bool {
-        .Some(try { cursor.as_bool()? } catch { _ => return .None })
+        .Some(try { cursor.as_bool()? } catch { std.json.Bad { .. } => return .None })
     } else {
         .None
     }
