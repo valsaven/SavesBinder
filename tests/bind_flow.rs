@@ -73,6 +73,29 @@ fn bind_restore_unbind_destroy_preserve_saves() -> Result<()> {
 }
 
 #[test]
+fn bind_rejects_a_junction_storage_folder() -> Result<()> {
+    let root = test_root("junction-storage");
+    let original = root.join("original");
+    let storage_real = root.join("storage_real");
+    let storage = root.join("storage");
+    let database_path = root.join("links.json");
+    fs::create_dir(&original)?;
+    fs::create_dir(&storage_real)?;
+    savesbinder::junction::create(&storage, &storage_real)?;
+
+    let mut database = LinkDatabase::default();
+    let result = operations::bind(&mut database, &storage, &original, &database_path);
+    assert!(
+        result.is_err(),
+        "bind should reject a junction-based storage target"
+    );
+    assert!(database.links.is_empty());
+
+    remove_tree(&root);
+    Ok(())
+}
+
+#[test]
 fn verify_detects_missing_and_real_folder_conflicts() -> Result<()> {
     let root = test_root("verify");
     let original = root.join("original");
@@ -116,14 +139,20 @@ fn test_root(name: &str) -> PathBuf {
 }
 
 fn assert_attributes(path: &Path, is_directory: bool, is_reparse_point: bool) {
-    let attributes = fsops::attributes_or_null(path).expect("path exists");
+    let attributes = fsops::attributes(path)
+        .expect("metadata readable")
+        .expect("path exists");
     assert_eq!(attributes.is_directory, is_directory);
     assert_eq!(attributes.is_reparse_point, is_reparse_point);
 }
 
 fn remove_tree(root: &Path) {
     let original = root.join("original");
-    if fsops::attributes_or_null(&original).is_some_and(|attributes| attributes.is_reparse_point) {
+    if fsops::attributes(&original)
+        .ok()
+        .flatten()
+        .is_some_and(|attributes| attributes.is_reparse_point)
+    {
         let _ = fs::remove_dir(&original);
     }
     let _ = fs::remove_dir_all(root);
