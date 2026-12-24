@@ -1,0 +1,73 @@
+namespace savesbinder
+
+test "database reads case-insensitive fields and skips null entries" {
+    provide { std.sys.Host, std.sys.FsSys, std.os.Libc, savesbinder.win.WinSys } {
+        let root = std.test.TempDir.with_prefix("db")?
+        defer std.test.TempDir.close_quiet(move root)
+        let path = root.join("links.json")?
+        std.sys.write_text(path, """
+        {
+          "Links": [
+            null,
+            {"Target": "D:\\\\saves\\\\game", "LiNk": "C:\\\\game"},
+            {"target": null, "link": "C:\\\\game2"}
+          ]
+        }
+        """)?
+        let database = LinkDatabase.load(path)?
+        assert database.links.len() == 2
+        assert database.links[0].target == "D:\\saves\\game"
+        assert database.links[0].link == "C:\\game"
+        assert database.links[1].target == ""
+        assert database.links[1].link == "C:\\game2"
+    }
+}
+
+test "database missing or null links produce an empty database" {
+    provide { std.sys.Host, std.sys.FsSys, std.os.Libc, savesbinder.win.WinSys } {
+        let root = std.test.TempDir.with_prefix("db-empty")?
+        defer std.test.TempDir.close_quiet(move root)
+        let empty = root.join("empty.json")?
+        std.sys.write_text(empty, "{}")?
+        assert LinkDatabase.load(empty)?.links.len() == 0
+        let null_links = root.join("null.json")?
+        std.sys.write_text(null_links, "{\"links\": null}")?
+        assert LinkDatabase.load(null_links)?.links.len() == 0
+        let null_root = root.join("null-root.json")?
+        std.sys.write_text(null_root, "null")?
+        assert LinkDatabase.load(null_root)?.links.len() == 0
+    }
+}
+
+test "database rejects a non-object root and non-string fields" {
+    provide { std.sys.Host, std.sys.FsSys, std.os.Libc, savesbinder.win.WinSys } {
+        let root = std.test.TempDir.with_prefix("db-bad")?
+        defer std.test.TempDir.close_quiet(move root)
+        let array_root = root.join("array.json")?
+        std.sys.write_text(array_root, "[1, 2]")?
+        let refused = try { LinkDatabase.load(array_root)?; true } catch { _ => false }
+        assert !refused
+        let numeric = root.join("numeric.json")?
+        std.sys.write_text(numeric, "{\"links\": [{\"target\": 4, \"link\": \"x\"}]}")?
+        let refused2 = try { LinkDatabase.load(numeric)?; true } catch { _ => false }
+        assert !refused2
+    }
+}
+
+test "database save round-trips through an atomic replace" {
+    provide { std.sys.Host, std.sys.FsSys, std.os.Libc, savesbinder.win.WinSys } {
+        let root = std.test.TempDir.with_prefix("db-save")?
+        defer std.test.TempDir.close_quiet(move root)
+        let nested = root.join("nested")?
+        let path = "${nested}\\links.json"
+        let database = LinkDatabase {
+            links: [SaveItem { target: "D:\\saves\\game", link: "C:\\game" }],
+        }
+        database.save(path)?
+        let loaded = LinkDatabase.load(path)?
+        assert loaded.links.len() == 1
+        assert loaded.links[0].target == "D:\\saves\\game"
+        assert loaded.links[0].link == "C:\\game"
+        assert !path_exists("${path}.tmp")?
+    }
+}

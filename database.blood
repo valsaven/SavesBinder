@@ -1,0 +1,158 @@
+namespace savesbinder
+
+/// One bound save pair; JSON field names match the original SavesBinder files.
+@derive(std.Json)
+pub struct SaveItem {
+    pub target: str
+    pub link: str
+}
+
+pub fn SaveItem.same_paths(item: SaveItem, other: SaveItem) -> bool {
+    paths_equal(item.target, other.target) && paths_equal(item.link, other.link)
+}
+
+pub fn SaveItem.target_text(item: SaveItem) -> str {
+    "target: \"${item.target}\""
+}
+
+pub fn SaveItem.link_text(item: SaveItem) -> str {
+    "link: \"${item.link}\""
+}
+
+@derive(std.Json)
+pub struct LinkDatabase {
+    pub links: Vec<SaveItem>
+}
+
+pub fn LinkDatabase.load(path: str) -> LinkDatabase needs { std.sys.Fs } fails { OpError } {
+    let text = try { std.sys.Fs.read_text(path)? } catch {
+        std.sys.IoError { .. } => fail op("cannot open database ${path}"),
+        std.Malformed { .. } => fail op("cannot parse database ${path} as UTF-8"),
+    }
+    parse_database(text)?
+}
+
+pub fn LinkDatabase.save(db: LinkDatabase, path: str) -> () needs { std.sys.Fs, std.sys.FsSys, std.os.Libc, win.WinSys } fails { OpError } {
+    let full = normalize(path)?
+    let parent = std.path.parent_in(std.path.host_flavor(), full) ?? ""
+    if !parent.is_empty() {
+        try { std.sys.Fs.make_dir_all(parent)? } catch {
+            e => fail op("cannot create database directory ${parent}: $e")
+        }
+    }
+    let json = std.json.encode_pretty(db)
+    let tmp = "${full}.tmp"
+    try { std.sys.write_text(tmp, json)? } catch {
+        e => fail op("cannot write temporary database ${tmp}: $e")
+    }
+    let from = win.wide_units(tmp)
+    let to = win.wide_units(full)
+    let ok = win.WinSys.move_file_ex_w(from.view_of(), to.view_of(), 1)
+    if ok == 0 {
+        let code = win.WinSys.get_last_error()
+        std.os.unlink_quiet(tmp)
+        fail op("cannot replace database ${full} with ${tmp} (win32 error ${code})")
+    }
+}
+
+priv fn parse_database(text: str) -> LinkDatabase fails { OpError } {
+    let root = std.json.Cursor.new(text)
+    let kind = try { root.kind()? } catch {
+        _ => fail op("cannot parse database")
+    }
+    if kind is .Null {
+        return LinkDatabase { links: [] }
+    }
+    if !(kind is .Object) {
+        fail op("database root must be an object")
+    }
+    let found = find_field_ci(mut root, "links")?
+    match found {
+        .None => LinkDatabase { links: [] },
+        .Some(links_value) => {
+            let links_cursor: std.json.Cursor = links_value
+            parse_links(mut links_cursor)?
+        },
+    }
+}
+
+priv fn parse_links(mut cursor: std.json.Cursor) -> LinkDatabase fails { OpError } {
+    let kind = try { cursor.kind()? } catch {
+        _ => fail op("cannot parse database")
+    }
+    if kind is .Null {
+        return LinkDatabase { links: [] }
+    }
+    if !(kind is .Array) {
+        fail op("database field 'links' must be an array")
+    }
+    let items: Vec<SaveItem> = []
+    loop {
+        let step = try { cursor.next_elem()? } catch {
+            _ => fail op("cannot parse database")
+        }
+        match step {
+            .None => break,
+            .Some(entry_value) => {
+                let entry: std.json.Cursor = entry_value
+                let entry_kind = try { entry.kind()? } catch {
+                    _ => fail op("cannot parse database")
+                }
+                if entry_kind is .Null { continue }
+                if !(entry_kind is .Object) {
+                    fail op("database link entries must be objects")
+                }
+                items.push(SaveItem {
+                    target: string_field_ci(mut entry, "target")?,
+                    link: string_field_ci(mut entry, "link")?,
+                })
+            },
+        }
+    }
+    LinkDatabase { links: items }
+}
+
+priv fn string_field_ci(mut entry: std.json.Cursor, name: str) -> str fails { OpError } {
+    match find_field_ci(mut entry, name)? {
+        .None => "",
+        .Some(cursor) => {
+            let kind = try { cursor.kind()? } catch {
+                _ => fail op("cannot parse database")
+            }
+            if kind is .Null { "" }
+            else if kind is .Str {
+                try { cursor.as_str()? } catch {
+                    _ => fail op("cannot parse database")
+                }
+            }
+            else {
+                fail op("database field '${name}' must be a string")
+            }
+        },
+    }
+}
+
+/// Case-insensitive object member lookup; JSON field names in the database are matched
+/// without regard to case, like the original C# implementation.
+priv fn find_field_ci(mut cursor: std.json.Cursor, name: str) -> Option<std.json.Cursor> fails { OpError } {
+    let wanted = std.text.ascii_lower_str(name)
+    loop {
+        let step = try { cursor.next_field()? } catch {
+            _ => fail op("cannot parse database")
+        }
+        match step {
+            .None => return .None,
+            .Some(field) => {
+                let key = try { std.text.from_utf8_slice(field.key_raw)? } catch {
+                    _ => fail op("cannot parse database")
+                }
+                if std.text.ascii_lower_str(key) == wanted {
+                    return .Some(field.value)
+                }
+            },
+        }
+    }
+}
+
+
+
