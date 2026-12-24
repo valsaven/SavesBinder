@@ -43,10 +43,10 @@ pub fn AppSettings.load_or_default(path: str) -> AppSettings needs { std.sys.Fs,
     let text = try { std.sys.Fs.read_text(path)? } catch {
         std.sys.IoError { .. } | std.Malformed { .. } => return fallback,
     }
-    match parse_settings(text) {
-        .Some(settings) => settings,
-        .None => fallback,
+    let settings = try { parse_settings(text)? } catch {
+        OpError { .. } => return fallback,
     }
+    settings
 }
 
 pub fn AppSettings.save(settings: AppSettings, path: str) -> () needs { std.sys.Fs } fails { OpError } {
@@ -71,30 +71,28 @@ pub fn settings_file_path() -> str needs { win.WinSys } fails { OpError } {
     std.path.join_in(std.path.host_flavor(), directory, "settings.json")
 }
 
-priv fn parse_settings(text: str) -> Option<AppSettings> {
+priv fn parse_settings(text: str) -> AppSettings fails { OpError } {
     let root = std.json.Cursor.new(text)
     let kind = try { root.kind()? } catch {
-        std.json.Bad { .. } => return .None,
+        std.json.Bad { .. } => fail op("cannot parse settings"),
     }
-    if !(kind is .Object) { return .None }
+    if !(kind is .Object) { fail op("cannot parse settings") }
     let settings = AppSettings.default()
     // One pass over the object: repeated lookups would resume mid-object.
     let cursor = root
-    loop {
+    while true {
         let step = try { cursor.next_field()? } catch {
-            std.json.Bad { .. } => return .None,
+            std.json.Bad { .. } => fail op("cannot parse settings"),
         }
         match step {
             .None => break,
             .Some(field) => {
-                let key = try { std.text.from_utf8_slice(field.key_raw)? } catch {
-                    std.Malformed { .. } => return .None,
-                }
+                let key = std.text.from_utf8_slice(field.key_raw) ?? fail op("cannot parse settings")
                 apply_setting(mut settings, std.text.ascii_lower_str(key), field.value)
             },
         }
     }
-    return .Some(settings)
+    settings
 }
 
 priv fn apply_setting(mut settings: AppSettings, key: str, value: std.json.Cursor) -> () {

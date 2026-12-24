@@ -50,6 +50,7 @@ Deliberate differences:
 - Jobs (bind/verify/item operations) run on the UI thread one frame after the busy overlay appears, so a large folder move briefly freezes the window. The Rust version used a background thread.
 - Window position is not persisted; the window opens at the OS default position. Window size and the confirmation/language settings persist as before.
 - The status message stays until dismissed instead of fading after five seconds.
+- The list scrollbar is custom-drawn (`view.blood` track plus thumb drag) because `pkg/ui` renders no scrollbar for its view containers. Wheel scrolling comes from a low-level mouse hook in `win_files.c` polled by the UI: this `pkg/ui` build does not deliver `WM_MOUSEWHEEL` to `View.on_input`.
 
 ## Tests
 

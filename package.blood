@@ -7,7 +7,7 @@ Package {
         Dep { name: "ui.app", source: .Blood, allow_ffi: true }
     ]
     ffi: Ffi {
-        symbols: ["CreateFileW", "DeviceIoControl", "CloseHandle", "GetLastError", "GetFileAttributesW", "GetDiskFreeSpaceExW", "MoveFileExW", "GetUserDefaultUILanguage", "GetModuleFileNameW", "savesb_*"]
-        windows: Link { c_sources: ["win_files.c"], libs: ["shell32", "ole32", "comdlg32"] }
+        symbols: ["CreateFileW", "DeviceIoControl", "CloseHandle", "GetLastError", "GetFileAttributesW", "GetDiskFreeSpaceExW", "MoveFileExW", "GetUserDefaultUILanguage", "GetModuleFileNameW", "SetWindowPos", "GetForegroundWindow", "savesb_*"]
+        windows: Link { c_sources: ["win_files.c"], libs: ["shell32", "ole32", "comdlg32", "user32"] }
     }
 }

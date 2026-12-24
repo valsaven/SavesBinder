@@ -5,6 +5,9 @@ const MIN_HEIGHT: i32 = 360
 const DEFAULT_WIDTH: i32 = 820
 const DEFAULT_HEIGHT: i32 = 680
 const JOB_FRAME_MS: i64 = 40
+const ROW_H: f32 = 56.0
+const ROW_GAP: f32 = 8.0
+const WHEEL_STEP: f32 = 48.0
 
 pub enum Msg {
     DbField(ui.FieldChange)
@@ -22,6 +25,10 @@ pub enum Msg {
     VerifyRun
     Item { kind: u8, index: u64 }
     ItemRun { kind: u8, index: u64 }
+    WheelPoll
+    ScrollDrag { y: f32, height: f32 }
+    ScrollEnd
+    SetLanguage { ru: bool }
     OpenSettings
     ToggleLanguage
     ToggleConfirm
@@ -63,6 +70,8 @@ pub struct AppState {
     pub settings_path: str
     pub window_w: f32
     pub window_h: f32
+    pub scroll_offset: f32 = 0.0
+    pub scroll_dragging: bool = false
 }
 
 pub fn app_state(settings: AppSettings, settings_path: str) -> AppState needs { std.sys.Fs, std.sys.FsSys, win.WinSys } {
@@ -126,6 +135,17 @@ pub fn filtered_saves(s: AppState) -> Vec<SaveItem> {
     out
 }
 
+/// Total height of the drawn rows, in points.
+pub fn list_content_height(s: AppState) -> f32 {
+    let items = filtered_saves(s)
+    if items.len() == 0 { 0.0 } else { items.len().to_f32() * (ROW_H + ROW_GAP) - ROW_GAP }
+}
+
+/// List viewport height estimate: window height minus the bottom panel and status bar.
+pub fn viewport_height(s: AppState) -> f32 {
+    (s.window_h - 250.0).max(120.0)
+}
+
 priv fn set_status(mut s: AppState, error: bool, move message: str) -> () {
     s.status_error = error
     s.status_message = message
@@ -160,11 +180,15 @@ pub fn handle(mut s: AppState, move msg: Msg, mut cmds: ui.Cmds<Msg>) needs { st
     match move msg {
         .DbField(change) => {
             let _ = s.db_file.apply_change(change)
+            s.scroll_offset = 0.0
             load_links(mut s)
         },
         .StorageField(change) => { let _ = s.storage.apply_change(change) },
         .SavesField(change) => { let _ = s.saves_path.apply_change(change) },
-        .SearchField(change) => { let _ = s.search.apply_change(change) },
+        .SearchField(change) => {
+            let _ = s.search.apply_change(change)
+            s.scroll_offset = 0.0
+        },
         .WidthField(change) => { let _ = s.width_field.apply_change(change) },
         .HeightField(change) => { let _ = s.height_field.apply_change(change) },
         .BrowseDb => {
@@ -203,7 +227,31 @@ pub fn handle(mut s: AppState, move msg: Msg, mut cmds: ui.Cmds<Msg>) needs { st
             perform_item(mut s, kind, index)
             s.busy = ""
         },
-        .OpenSettings => { s.settings_open = !s.settings_open },
+        .WheelPoll => {
+            let detents = win.WinSys.savesb_wheel_poll()
+            if detents != 0 {
+                let content = list_content_height(s)
+                let max_off = (content - viewport_height(s)).max(0.0)
+                s.scroll_offset = std.num.clamp(s.scroll_offset + detents.to_f32() * WHEEL_STEP, 0.0, max_off)
+            }
+        },
+        .ScrollDrag { y, height } => {
+            let content = list_content_height(s)
+            let view_h = viewport_height(s)
+            let max_off = (content - view_h).max(0.0)
+            let thumb_h = if content <= view_h { height } else { (height * view_h / content).max(24.0) }
+            let travel = (height - thumb_h).max(1.0)
+            s.scroll_offset = std.num.clamp((y - thumb_h / 2.0) / travel * max_off, 0.0, max_off)
+            s.scroll_dragging = true
+        },
+        .ScrollEnd => { s.scroll_dragging = false },
+        .SetLanguage { ru } => {
+            s.language = if ru { .Ru } else { .En }
+            save_settings_now(s)
+        },
+        .OpenSettings => {
+            s.settings_open = !s.settings_open
+        },
         .ToggleLanguage => {
             s.language = match s.language {
                 .Ru => .En,
@@ -215,7 +263,9 @@ pub fn handle(mut s: AppState, move msg: Msg, mut cmds: ui.Cmds<Msg>) needs { st
             s.confirm_actions = !s.confirm_actions
             save_settings_now(s)
         },
-        .ApplySize => { apply_size(mut s) },
+        .ApplySize => {
+            apply_size(mut s)
+        },
         .DismissStatus => { s.status_shown = false },
         .ConfirmYes => { confirm_yes(mut s, mut cmds) },
         .ConfirmNo => { s.pending = .None },
@@ -406,6 +456,10 @@ priv fn apply_size(mut s: AppState) -> () needs { std.sys.Fs, std.sys.FsSys, std
     }
     s.window_w = width.to_f32()
     s.window_h = height.to_f32()
+    let hwnd = win.WinSys.get_foreground_window()
+    if hwnd != 0 {
+        win.WinSys.set_window_pos(hwnd, 0, 0, 0, s.window_w.to_i32(), s.window_h.to_i32(), 0x16)
+    }
     save_settings_now(s)
 }
 

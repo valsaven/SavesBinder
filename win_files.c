@@ -40,3 +40,40 @@ int32_t savesb_pick_file(const uint16_t* title_w, const uint16_t* filter_w,
     ofn.Flags = OFN_FILEMUSTEXIST | OFN_PATHMUSTEXIST | OFN_HIDEREADONLY | OFN_EXPLORER;
     return GetOpenFileNameW(&ofn) ? 1 : 0;
 }
+
+// Wheel scrolling: this pkg/ui build never delivers WM_MOUSEWHEEL to
+// View.on_input, so a thread-local low-level mouse hook accumulates detents
+// and the UI polls them on a timer.
+static int g_wheel_detents = 0;
+static HHOOK g_wheel_hook = NULL;
+
+static LRESULT CALLBACK savesb_wheel_proc(int code, WPARAM wp, LPARAM lp) {
+    if (code >= 0 && wp == WM_MOUSEWHEEL) {
+        MSLLHOOKSTRUCT* info = (MSLLHOOKSTRUCT*)lp;
+        g_wheel_detents += GET_WHEEL_DELTA_WPARAM(info->mouseData) / WHEEL_DELTA;
+    }
+    return CallNextHookEx(g_wheel_hook, code, wp, lp);
+}
+
+static DWORD WINAPI savesb_wheel_thread(LPVOID param) {
+    (void)param;
+    MSG msg;
+    while (GetMessage(&msg, NULL, 0, 0) > 0) {
+    }
+    return 0;
+}
+
+void savesb_wheel_hook_start(void) {
+    if (g_wheel_hook == NULL) {
+        DWORD wheel_tid = 0;
+        CreateThread(NULL, 0, savesb_wheel_thread, NULL, 0, &wheel_tid);
+        g_wheel_hook = SetWindowsHookEx(WH_MOUSE_LL, savesb_wheel_proc, NULL, wheel_tid);
+    }
+}
+
+// Consumed wheel detents since the last poll; positive scrolls down.
+int32_t savesb_wheel_poll(void) {
+    int32_t detents = g_wheel_detents;
+    g_wheel_detents = 0;
+    return detents;
+}
