@@ -1,0 +1,66 @@
+namespace savesbinder
+
+const BIF_RETURNONLYFSDIRS: u32 = 0x1
+const BIF_EDITBOX: u32 = 0x10
+const BIF_NEWDIALOGSTYLE: u32 = 0x40
+
+const PATH_BUFFER: u64 = 1024
+
+/// Native folder picker (SHBrowseForFolderW); `.None` when cancelled.
+pub fn pick_folder(title: str) -> Option<str> needs { win.WinSys } {
+    let title_units = win.wide_units(title)
+    let pidl = win.WinSys.savesb_pick_folder(
+        title_units.view_of(),
+        BIF_RETURNONLYFSDIRS | BIF_EDITBOX | BIF_NEWDIALOGSTYLE,
+    )
+    if pidl == 0 { return .None }
+    let path_buf = Vec.filled<u16>(PATH_BUFFER, 0u16)
+    let ok = win.WinSys.savesb_id_to_path(pidl, path_buf.view_of(), PATH_BUFFER.to_u32())
+    win.WinSys.savesb_free_pidl(pidl)
+    if ok == 0 { return .None }
+    let len = wide_len(path_buf.view_of())
+    if len == 0 { return .None }
+    .Some(std.utf16.utf16_to_utf8_strict(path_buf[0..len]) ?? "")
+}
+
+/// Native open-file dialog (GetOpenFileNameW) filtered to JSON; `.None` when cancelled.
+pub fn pick_json_file(title: str) -> Option<str> needs { win.WinSys } {
+    let title_units = win.wide_units(title)
+    let filter_units = json_filter_units()
+    let file_buf = Vec.filled<u16>(PATH_BUFFER, 0u16)
+    let ok = win.WinSys.savesb_pick_file(
+        title_units.view_of(),
+        filter_units.view_of(),
+        file_buf.view_of(),
+        PATH_BUFFER.to_u32(),
+    )
+    if ok == 0 { return .None }
+    let len = wide_len(file_buf.view_of())
+    if len == 0 { return .None }
+    .Some(std.utf16.utf16_to_utf8_strict(file_buf[0..len]) ?? "")
+}
+
+priv fn json_filter_units() -> Vec<u16> {
+    let units: Vec<u16> = []
+    push_wide(mut units, "JSON (*.json)")
+    units.push(0u16)
+    push_wide(mut units, "*.json")
+    units.push(0u16)
+    push_wide(mut units, "All files (*.*)")
+    units.push(0u16)
+    push_wide(mut units, "*.*")
+    units.push(0u16)
+    units.push(0u16)
+    units
+}
+
+priv fn push_wide(mut out: Vec<u16>, s: str) -> () {
+    let units = std.utf16.utf8_to_utf16(s)
+    for u in units { out.push(u) }
+}
+
+priv fn wide_len(units: [u16]) -> u64 {
+    let i: u64 = 0
+    while i < units.len() && units[i] != 0 { i += 1 }
+    i
+}

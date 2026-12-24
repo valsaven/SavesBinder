@@ -1,0 +1,233 @@
+namespace savesbinder
+
+pub fn draw_app(s: AppState, mut v: ui.View<Msg>) {
+    let theme = ui.tokens.Theme.Dark
+    v.col("root", ui.Box { pad: ui.Insets.unset(), gap: 0.0, w: .Fill, h: .Fill }, |mut v| {
+        save_list(s, mut v)
+        if s.settings_open { settings_panel(s, mut v, theme) }
+        status_bar(s, mut v, theme)
+        bottom_panel(s, mut v, theme)
+    })
+    busy_overlay(s, mut v, theme)
+    confirm_overlay(s, mut v, theme)
+}
+
+priv fn save_list(s: AppState, mut v: ui.View<Msg>) {
+    v.scroll(
+        "saves",
+        ui.Box { pad: ui.Insets.all(12.0), gap: 8.0, w: .Fill, h: .Fill },
+        |mut v| {
+            let items = filtered_saves(s)
+            if items.len() == 0 {
+                v.label(get(s.language, "err_db_path"))
+            }
+            for index in 0..items.len() {
+                save_row(s, index, items[index], mut v)
+            }
+        },
+    )
+}
+
+priv fn save_row(s: AppState, index: u64, item: SaveItem, mut v: ui.View<Msg>) {
+    let theme = ui.tokens.Theme.Dark
+    let disabled = !s.busy.is_empty()
+    v.row("save-${index}", ui.Box { gap: 8.0, w: .Fill, align: .Center }, |mut v| {
+        v.col("info", ui.Box { w: .Fill, gap: 2.0 }, |mut v| {
+            v.label(item.target_text())
+            v.label(item.link_text())
+        })
+        ui.kit.button(
+            mut v,
+            "restore-${index}",
+            get(s.language, "btn_restore"),
+            ui.kit.ButtonStyle { kind: .Secondary, size: .Sm, disabled },
+            theme,
+            .Item { kind: 0, index },
+        )
+        ui.kit.button(
+            mut v,
+            "unbind-${index}",
+            get(s.language, "btn_unbind"),
+            ui.kit.ButtonStyle { kind: .Secondary, size: .Sm, disabled },
+            theme,
+            .Item { kind: 1, index },
+        )
+        ui.kit.button(
+            mut v,
+            "destroy-${index}",
+            get(s.language, "btn_destroy"),
+            ui.kit.ButtonStyle { kind: .Danger, size: .Sm, disabled },
+            theme,
+            .Item { kind: 2, index },
+        )
+    })
+}
+
+priv fn settings_panel(s: AppState, mut v: ui.View<Msg>, theme: ui.tokens.Theme) {
+    let language_label = match s.language {
+        .Ru => "Русский",
+        .En => "English",
+    }
+    let confirm_state = if s.confirm_actions {
+        ui.kit.CheckState.Checked
+    } else {
+        ui.kit.CheckState.Unchecked
+    }
+    v.row("settings", ui.Box { pad: ui.Insets.xy(12.0, 8.0), gap: 10.0, w: .Fill, align: .Center }, |mut v| {
+        v.label(get(s.language, "settings_title"))
+        ui.kit.switch(mut v, "language", language_label, s.language is .Ru, .ToggleLanguage, theme)
+        ui.kit.checkbox(mut v, "confirm", get(s.language, "check_confirm"), confirm_state, .ToggleConfirm, theme)
+        v.label(get(s.language, "settings_size"))
+        v.text_field(
+            "width",
+            get(s.language, "settings_width"),
+            s.width_field,
+            ui.FieldSpec { w: .Fixed(70.0) },
+            { move c => Msg.WidthField(move c) },
+        )
+        v.text_field(
+            "height",
+            get(s.language, "settings_height"),
+            s.height_field,
+            ui.FieldSpec { w: .Fixed(70.0) },
+            { move c => Msg.HeightField(move c) },
+        )
+        ui.kit.button(
+            mut v,
+            "apply",
+            get(s.language, "apply"),
+            ui.kit.ButtonStyle { kind: .Primary, size: .Sm },
+            theme,
+            .ApplySize,
+        )
+    })
+}
+
+priv fn status_bar(s: AppState, mut v: ui.View<Msg>, theme: ui.tokens.Theme) {
+    if s.status_shown {
+        let color = if s.status_error {
+            ui.Color.srgb(220u8, 53u8, 69u8, 1.0)
+        } else {
+            ui.Color.srgb(60u8, 170u8, 90u8, 1.0)
+        }
+        let text_st = v.style(ui.Style { color: .Some(color) })
+        v.row("status", ui.Box { pad: ui.Insets.xy(12.0, 6.0), gap: 8.0, w: .Fill, align: .Center }, |mut v| {
+            v.text("status-text", s.status_message, text_st)
+            ui.kit.button(
+                mut v,
+                "status-close",
+                "X",
+                ui.kit.ButtonStyle { kind: .Ghost, size: .Sm },
+                theme,
+                .DismissStatus,
+            )
+        })
+    }
+}
+
+priv fn bottom_panel(s: AppState, mut v: ui.View<Msg>, theme: ui.tokens.Theme) {
+    let disabled = !s.busy.is_empty()
+    v.col("bottom", ui.Box { pad: ui.Insets.all(12.0), gap: 6.0, w: .Fill }, |mut v| {
+        v.text_field(
+            "search",
+            get(s.language, "lbl_search"),
+            s.search,
+            ui.FieldSpec {},
+            { move c => Msg.SearchField(move c) },
+        )
+        path_row(s, mut v, theme, "db", "lbl_db_file", .BrowseDb)
+        path_row(s, mut v, theme, "storage", "lbl_storage", .BrowseStorage)
+        path_row(s, mut v, theme, "saves", "lbl_saves_path", .BrowseSaves)
+        v.row("actions", ui.Box { gap: 8.0, w: .Fill }, |mut v| {
+            ui.kit.button(
+                mut v,
+                "bind",
+                get(s.language, "btn_bind"),
+                ui.kit.ButtonStyle { kind: .Primary, size: .Md, disabled },
+                theme,
+                .Bind,
+            )
+            ui.kit.button(
+                mut v,
+                "verify",
+                get(s.language, "btn_verify"),
+                ui.kit.ButtonStyle { kind: .Secondary, size: .Md, disabled },
+                theme,
+                .Verify,
+            )
+            v.spacer("actions-gap", .Fill, .Fixed(1.0))
+            ui.kit.button(
+                mut v,
+                "settings",
+                get(s.language, "settings_tooltip"),
+                ui.kit.ButtonStyle { kind: .Ghost, size: .Md },
+                theme,
+                .OpenSettings,
+            )
+        })
+    })
+}
+
+priv fn path_row(s: AppState, mut v: ui.View<Msg>, theme: ui.tokens.Theme, key: str, label_key: str, move browse: Msg) {
+    let field = match key {
+        "db" => s.db_file,
+        "storage" => s.storage,
+        _ => s.saves_path,
+    }
+    v.row("${key}-row", ui.Box { gap: 8.0, w: .Fill, align: .Center }, |mut v| {
+        v.text_field(
+            key,
+            get(s.language, label_key),
+            field,
+            ui.FieldSpec { w: .Fill },
+            { move c => field_msg(key, move c) },
+        )
+        ui.kit.button(
+            mut v,
+            "${key}-browse",
+            get(s.language, "browse"),
+            ui.kit.ButtonStyle { kind: .Secondary, size: .Sm },
+            theme,
+            move browse,
+        )
+    })
+}
+
+priv fn field_msg(key: str, move change: ui.FieldChange) -> Msg {
+    match key {
+        "db" => .DbField(move change),
+        "storage" => .StorageField(move change),
+        _ => .SavesField(move change),
+    }
+}
+
+priv fn busy_overlay(s: AppState, mut v: ui.View<Msg>, theme: ui.tokens.Theme) {
+    ui.kit.dialog(mut v, "busy", !s.busy.is_empty(), "", theme, .Noop, |mut v| {
+        v.label(s.busy)
+    })
+}
+
+priv fn confirm_overlay(s: AppState, mut v: ui.View<Msg>, theme: ui.tokens.Theme) {
+    let open = !(s.pending is .None)
+    ui.kit.dialog(mut v, "confirm", open, get(s.language, "confirm_title"), theme, .ConfirmNo, |mut v| {
+        v.label(confirm_message(s))
+        v.button("confirm-no", get(s.language, "dlg_cancel"), .ConfirmNo)
+        v.button("confirm-yes", get(s.language, "dlg_yes"), .ConfirmYes)
+    })
+}
+
+priv fn confirm_message(s: AppState) -> str {
+    match s.pending {
+        .None => "",
+        .Verify { count } => format(s.language, "verify_found_msg", "${count}"),
+        .Restore { index } => item_link(s, index, "confirm_restore_msg"),
+        .Unbind { index } => item_link(s, index, "confirm_unbind_msg"),
+        .Destroy { index } => item_link(s, index, "confirm_destroy_msg"),
+    }
+}
+
+priv fn item_link(s: AppState, index: u64, key: str) -> str {
+    let items = filtered_saves(s)
+    if index >= items.len() { return "" }
+    format(s.language, key, items[index].link)
+}

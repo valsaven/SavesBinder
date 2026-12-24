@@ -1,5 +1,29 @@
 namespace savesbinder
 
-pub fn main() -> u8 {
-    0
+const APP_TITLE: str = "Val's Saves Binder v4.0.0"
+
+pub fn main() -> u8 needs { std.sys.Fs, std.sys.FsSys, std.os.Libc } {
+    provide { ui.WindowHost, savesbinder.win.WinSys } {
+        let settings_path = settings_file_path() ?? "settings.json"
+        let settings = AppSettings.load_or_default(settings_path)
+        let state = app_state(settings, settings_path)
+        let r = ui.app.Runner.open<ui.app.Main, Msg>()
+        defer r.close()
+        r.set_quit_policy(ui.app.QuitPolicy.Explicit)
+        let st = state
+        let cont = true
+        while cont {
+            cont = r.next(
+                mut st,
+                { s, mut sh => {
+                    sh.window(ui.app.Main {}, APP_TITLE, s.window_w, s.window_h)
+                    sh.on_close(.Quit)
+                    sh.on_change { info => .WindowChanged { w: info.w, h: info.h } }
+                } },
+                { _win_id, s, mut v => draw_app(s, mut v) },
+                { mut s, move m, mut cmds => handle(mut s, move m, mut cmds) },
+            )
+        }
+        0u8
+    }
 }

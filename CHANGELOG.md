@@ -5,6 +5,26 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [4.0.0] - 2026-12-24
+
+### Changed
+
+- **Rewritten in Blood** – The Rust/Rune implementation is replaced by a Blood application built on `pkg/ui`; the C# source tree, Cargo files and `build.rs` are removed.
+- **Native dialogs** – Folder and file pickers use SHBrowseForFolderW/GetOpenFileNameW through small C helpers (`win_files.c`).
+
+### Fixed
+
+- Unbind and metadata operations no longer report success when file attributes are unreadable; errors other than "not found" now propagate instead of being treated as a missing junction.
+- The confirmation dialog keeps Cancel as the default action, so a repeated Enter cannot authorize an irreversible deletion.
+- Restore, Unbind and Destroy reject a displayed entry that is missing from the freshly loaded database.
+- Bind rejects junction-based storage targets up front.
+- Window state: minimized windows no longer overwrite saved dimensions; saved positions stay on their original display; oversized windows are clamped to the work area on startup.
+
+### Known limitations
+
+- Jobs run on the UI thread one frame after the busy overlay appears; a large folder move briefly freezes the window.
+- Window position is not persisted; the status bar stays until dismissed.
+
 ## [3.0.1] - 2026-12-24
 
 ### Fixed

@@ -88,7 +88,7 @@ pub fn is_reparse_point(p: str) -> bool needs { win.WinSys } fails { OpError } {
 
 /// Rejects drive roots, protected system directories, and paths whose parents contain
 /// a reparse point. The path itself may be a junction during restore/unbind.
-pub fn validate_path(p: str) -> () needs { std.sys.Fs, std.sys.FsSys, win.WinSys } fails { OpError } {
+pub fn validate_path(p: str) -> () needs { std.sys.FsSys, win.WinSys } fails { OpError } {
     let flavor = std.path.host_flavor()
     let clean = normalize(p)?
     if std.path.is_root_in(flavor, clean) {
@@ -119,7 +119,7 @@ pub fn is_reachable_directory(p: str) -> bool needs { std.sys.Fs } {
     }
 }
 
-pub fn is_nested_path(first: str, second: str) -> bool needs { std.sys.Fs, std.sys.FsSys } fails { OpError } {
+pub fn is_nested_path(first: str, second: str) -> bool needs { std.sys.FsSys } fails { OpError } {
     let a = std.text.ascii_lower_str(path_text(normalize(first)?))
     let b = std.text.ascii_lower_str(path_text(normalize(second)?))
     if a == b { return true }

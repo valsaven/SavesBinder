@@ -57,7 +57,7 @@ pub fn AppSettings.save(settings: AppSettings, path: str) -> () needs { std.sys.
 }
 
 /// The `settings.json` path next to the executable.
-pub fn settings_file_path() -> str needs { std.sys.Fs, win.WinSys } fails { OpError } {
+pub fn settings_file_path() -> str needs { win.WinSys } fails { OpError } {
     let buffer = Vec.filled<u16>(1024, 0u16)
     let length = win.WinSys.get_module_file_name_w(0, buffer.view_of(), 1024)
     if length == 0 || length >= 1024 {
