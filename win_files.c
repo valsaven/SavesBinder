@@ -101,36 +101,44 @@ void savesb_set_app_icon(uint64_t hwnd) {
 }
 
 // Current screen position of `hwnd`; zeroed when it cannot be read or the window is
-// maximized, where the frame rect is not a usable restore position.
+// minimized or maximized, where the frame rect is not a usable restore position.
 void savesb_get_window_pos(uint64_t hwnd, int32_t *x, int32_t *y) {
     *x = 0;
     *y = 0;
     RECT rect;
     HWND window = (HWND)(uintptr_t)hwnd;
-    if (hwnd == 0 || IsZoomed(window) || !GetWindowRect(window, &rect)) { return; }
+    if (hwnd == 0 || IsIconic(window) || IsZoomed(window) || !GetWindowRect(window, &rect)) { return; }
     *x = rect.left;
     *y = rect.top;
 }
 
 // Places `hwnd` centred in the work area when `center` is set or no position was saved,
-// otherwise at the saved position. Centring uses the real window size, frame included.
+// otherwise at the saved position. The size and the position are clamped into the work
+// area so the window stays reachable on the display it is opened on.
 void savesb_place_window(uint64_t hwnd, int32_t x, int32_t y, int32_t center) {
     if (hwnd == 0) { return; }
+    HWND window = (HWND)(uintptr_t)hwnd;
+    RECT area;
+    RECT self;
+    if (!SystemParametersInfoW(SPI_GETWORKAREA, 0, &area, 0)) { return; }
+    if (!GetWindowRect(window, &self)) { return; }
+    int32_t aw = area.right - area.left;
+    int32_t ah = area.bottom - area.top;
+    int32_t w = self.right - self.left;
+    int32_t h = self.bottom - self.top;
+    if (w > aw) { w = aw; }
+    if (h > ah) { h = ah; }
     int32_t nx = x;
     int32_t ny = y;
     if (center || (x == 0 && y == 0)) {
-        RECT area;
-        RECT self;
-        if (!SystemParametersInfoW(SPI_GETWORKAREA, 0, &area, 0)) { return; }
-        if (!GetWindowRect((HWND)(uintptr_t)hwnd, &self)) { return; }
-        int32_t w = self.right - self.left;
-        int32_t h = self.bottom - self.top;
-        nx = area.left + ((area.right - area.left - w) / 2);
-        ny = area.top + ((area.bottom - area.top - h) / 2);
-        if (nx < area.left) { nx = area.left; }
-        if (ny < area.top) { ny = area.top; }
+        nx = area.left + ((aw - w) / 2);
+        ny = area.top + ((ah - h) / 2);
     }
-    SetWindowPos((HWND)(uintptr_t)hwnd, NULL, nx, ny, 0, 0, SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE);
+    if (nx < area.left) { nx = area.left; }
+    if (nx > area.left + aw - w) { nx = area.left + aw - w; }
+    if (ny < area.top) { ny = area.top; }
+    if (ny > area.top + ah - h) { ny = area.top + ah - h; }
+    SetWindowPos(window, NULL, nx, ny, w, h, SWP_NOZORDER | SWP_NOACTIVATE);
 }
 
 // Consumed wheel detents since the last poll; positive scrolls down.
