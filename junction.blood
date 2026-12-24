@@ -1,0 +1,97 @@
+namespace savesbinder
+
+const FSCTL_SET_REPARSE_POINT: u32 = 0x0009_00A4
+const IO_REPARSE_TAG_MOUNT_POINT: u32 = 0xA000_0003
+const GENERIC_WRITE: u32 = 0x4000_0000
+const FILE_SHARE_NONE: u32 = 0
+const OPEN_EXISTING: u32 = 3
+const FILE_FLAG_OPEN_REPARSE_POINT: u32 = 0x0020_0000
+const FILE_FLAG_BACKUP_SEMANTICS: u32 = 0x0200_0000
+const INVALID_HANDLE_VALUE: u64 = 18446744073709551615
+
+/// Creates an NTFS directory junction at `link` pointing at `target`.
+/// Junctions need no administrator rights; the reparse point is never followed
+/// by the operations in this package.
+pub fn create(link: str, target: str) -> () needs { std.sys.Fs, std.sys.FsSys, std.os.Libc, win.WinSys } fails { OpError } {
+    let target_path = normalize(target)?
+    let link_path = normalize(link)?
+    match attributes(target_path)? {
+        .Some(a) if a.is_directory => {},
+        _ => fail op("junction target does not exist: ${target}"),
+    }
+    if path_exists(link_path)? {
+        fail op("link path already exists: ${link}")
+    }
+    let parent = std.path.parent_in(std.path.host_flavor(), link_path) ?? fail op("link path has no parent: ${link}")
+    match attributes(parent)? {
+        .Some(a) if a.is_directory => {},
+        _ => fail op("link parent directory does not exist: ${parent}"),
+    }
+    try { std.sys.Fs.create_dir(link_path)? } catch {
+        e => fail op("cannot create link directory ${link}: $e")
+    }
+    // This is deliberately non-recursive: a junction must never be followed.
+    try { create_reparse_point(link_path, target_path)? } catch {
+        e => {
+            try_delete_directory(link_path)
+            fail e
+        },
+    }
+}
+
+priv fn create_reparse_point(link: str, target: str) -> () needs { win.WinSys } fails { OpError } {
+    let units = win.wide_units(link)
+    let handle = win.WinSys.create_file_w(
+        units.view_of(),
+        GENERIC_WRITE,
+        FILE_SHARE_NONE,
+        0,
+        OPEN_EXISTING,
+        FILE_FLAG_OPEN_REPARSE_POINT | FILE_FLAG_BACKUP_SEMANTICS,
+        0,
+    )
+    if handle == INVALID_HANDLE_VALUE {
+        let code = win.WinSys.get_last_error()
+        fail op("cannot open link path ${link} (win32 error ${code})")
+    }
+    let buffer = reparse_buffer(target)
+    let returned: u32 = 0
+    let ok = win.WinSys.device_io_control(
+        handle,
+        FSCTL_SET_REPARSE_POINT,
+        buffer.view_of(),
+        buffer.len().to_u32(),
+        0,
+        0,
+        mut returned,
+        0,
+    )
+    win.WinSys.close_handle(handle)
+    if ok == 0 {
+        let code = win.WinSys.get_last_error()
+        fail op("cannot set junction reparse point ${link} (win32 error ${code})")
+    }
+}
+
+/// The `REPARSE_DATA_BUFFER` mount-point payload: 16-byte header, then the
+/// `\??\`-prefixed substitute name and the print name, both NUL-terminated UTF-16.
+priv fn reparse_buffer(target: str) -> Vec<u8> {
+    let target_path = path_text(target)
+    let substitute = win.wide_units("\\??\\${target_path}")
+    let print = win.wide_units(target_path)
+    let buffer = std.bytes.Bytes.new()
+    buffer.push_u32_le(IO_REPARSE_TAG_MOUNT_POINT)
+    buffer.push_u16_le((8 + substitute.len() * 2 + print.len() * 2).to_u16())
+    buffer.push_u16_le(0)
+    buffer.push_u16_le(0)
+    buffer.push_u16_le((substitute.len() * 2 - 2).to_u16())
+    buffer.push_u16_le((substitute.len() * 2).to_u16())
+    buffer.push_u16_le((print.len() * 2 - 2).to_u16())
+    for u in substitute {
+        buffer.push_u16_le(u)
+    }
+    for u in print {
+        buffer.push_u16_le(u)
+    }
+    std.bytes.Bytes.into_vec(buffer)
+}

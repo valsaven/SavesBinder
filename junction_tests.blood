@@ -1,0 +1,39 @@
+namespace savesbinder
+
+test "junction create links to the target and remove_link keeps the target" {
+    provide { std.sys.Host, std.sys.FsSys, std.os.Libc, savesbinder.win.WinSys } {
+        let root = std.test.TempDir.with_prefix("junction")?
+        defer std.test.TempDir.close_quiet(move root)
+        let target = root.join("target")?
+        std.sys.Fs.create_dir(target)?
+        std.sys.write_text("${target}\\save.dat", "keep me")?
+        let link = root.join("link")?
+        create(link, target)?
+        match attributes(link)? {
+            .Some(a) => {
+                assert a.is_reparse_point
+                assert a.is_directory
+            },
+            .None => assert false,
+        }
+        assert std.sys.Fs.read_text("${link}\\save.dat")? == "keep me"
+        remove_link(link)?
+        assert !path_exists(link)?
+        assert std.sys.Fs.read_text("${target}\\save.dat")? == "keep me"
+    }
+}
+
+test "junction create refuses a missing target and an existing link" {
+    provide { std.sys.Host, std.sys.FsSys, std.os.Libc, savesbinder.win.WinSys } {
+        let root = std.test.TempDir.with_prefix("junction-bad")?
+        defer std.test.TempDir.close_quiet(move root)
+        let target = root.join("missing-target")?
+        let link = root.join("link")?
+        let refused = try { create(link, target)?; true } catch { _ => false }
+        assert !refused
+        std.sys.Fs.create_dir(target)?
+        std.sys.Fs.create_dir(link)?
+        let collision = try { create(link, target)?; true } catch { _ => false }
+        assert !collision
+    }
+}
