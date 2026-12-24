@@ -29,11 +29,11 @@ test "junction create refuses a missing target and an existing link" {
         defer std.test.TempDir.close_quiet(move root)
         let target = root.join("missing-target")?
         let link = root.join("link")?
-        let refused = try { create(link, target)?; true } catch { _ => false }
+        let refused = try { create(link, target)?; true } catch { OpError { .. } => false }
         assert !refused
         std.sys.Fs.create_dir(target)?
         std.sys.Fs.create_dir(link)?
-        let collision = try { create(link, target)?; true } catch { _ => false }
+        let collision = try { create(link, target)?; true } catch { OpError { .. } => false }
         assert !collision
     }
 }

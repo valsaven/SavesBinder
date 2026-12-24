@@ -102,33 +102,48 @@ priv fn parse_links(mut cursor: std.json.Cursor) -> LinkDatabase fails { OpError
                 if !(entry_kind is .Object) {
                     fail op("database link entries must be objects")
                 }
-                items.push(SaveItem {
-                    target: string_field_ci(mut entry, "target")?,
-                    link: string_field_ci(mut entry, "link")?,
-                })
+                // One pass over the entry: repeated lookups would resume mid-object.
+                let target: str = ""
+                let link: str = ""
+                let fields = entry
+                loop {
+                    let field_step = try { fields.next_field()? } catch {
+                        _ => fail op("cannot parse database")
+                    }
+                    match field_step {
+                        .None => break,
+                        .Some(field) => {
+                            let key = try { std.text.from_utf8_slice(field.key_raw)? } catch {
+                                _ => fail op("cannot parse database")
+                            }
+                            let lower = std.text.ascii_lower_str(key)
+                            if lower == "target" {
+                                target = json_string_or(field.value, target)?
+                            } else if lower == "link" {
+                                link = json_string_or(field.value, link)?
+                            }
+                        },
+                    }
+                }
+                items.push(SaveItem { target, link })
             },
         }
     }
     LinkDatabase { links: items }
 }
 
-priv fn string_field_ci(mut entry: std.json.Cursor, name: str) -> str fails { OpError } {
-    match find_field_ci(mut entry, name)? {
-        .None => "",
-        .Some(cursor) => {
-            let kind = try { cursor.kind()? } catch {
-                _ => fail op("cannot parse database")
-            }
-            if kind is .Null { "" }
-            else if kind is .Str {
-                try { cursor.as_str()? } catch {
-                    _ => fail op("cannot parse database")
-                }
-            }
-            else {
-                fail op("database field '${name}' must be a string")
-            }
-        },
+priv fn json_string_or(cursor: std.json.Cursor, fallback: str) -> str fails { OpError } {
+    let kind = try { cursor.kind()? } catch {
+        _ => fail op("cannot parse database")
+    }
+    if kind is .Null { fallback }
+    else if kind is .Str {
+        try { cursor.as_str()? } catch {
+            _ => fail op("cannot parse database")
+        }
+    }
+    else {
+        fail op("database field must be a string")
     }
 }
 

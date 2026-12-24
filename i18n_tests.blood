@@ -1,0 +1,10 @@
+namespace savesbinder
+
+test "i18n falls back to english and formats arguments" {
+    assert get(.Ru, "missing_key") == "missing_key"
+    assert format(.En, "success_bind", "Game") == "Folder \"Game\" is bound."
+    assert Language.from_code("ru-RU") == .Ru
+    assert Language.from_code("en-US") == .En
+    assert Language.code(.Ru) == "ru"
+    assert get(.Ru, "btn_bind") == "Привязать"
+}

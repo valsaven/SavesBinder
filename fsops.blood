@@ -6,7 +6,7 @@ pub struct OpError {
     pub message: str
 }
 
-@derive(std.Show)
+@derive(Copy, std.Show)
 pub struct PathAttributes {
     pub is_directory: bool
     pub is_file: bool
@@ -50,7 +50,7 @@ pub fn paths_equal(first: str, second: str) -> bool {
 
 /// Absolute, lexically normalized path. Relative inputs resolve against the working directory
 /// without following reparse points, so junction parents stay visible to `validate_path`.
-pub fn normalize(p: str) -> str needs { std.sys.Fs, std.sys.FsSys } fails { OpError } {
+pub fn normalize(p: str) -> str needs { std.sys.FsSys } fails { OpError } {
     let flavor = std.path.host_flavor()
     if std.path.is_abs_in(flavor, p) {
         return std.path.normalize_in(flavor, p)
@@ -217,15 +217,14 @@ pub fn generate_unique_name(p: str) -> str needs { win.WinSys } fails { OpError 
     let flavor = std.path.host_flavor()
     let directory = std.path.parent_in(flavor, p) ?? ""
     let name = try { std.path.file_name_in(flavor, p)? } catch {
-        std.NotFound { .. } => ""
+        std.NotFound { .. } => fail op("cannot determine the file name: ${p}")
     }
-    let ext = std.path.extension_in(flavor, p) ?? ""
+    let ext_view = std.path.extension_view_in(flavor, p)
     let stem: str = name.clone()
-    if !ext.is_empty() {
-        let cut: u64 = name.len() - ext.len() - 1
-        stem = name[0..cut].clone()
+    if ext_view is .Some(ext) {
+        stem = name[0..name.len() - ext.len() - 1].clone()
     }
-    let suffix = if ext.is_empty() { "" } else { ".${ext}" }
+    let suffix = if ext_view is .Some(ext) { ".${ext}" } else { "" }
     let index: u64 = 1
     loop {
         let candidate = std.path.join_in(flavor, directory, "${stem} (${index})${suffix}")
@@ -342,7 +341,7 @@ pub fn remove_link(p: str) -> () needs { std.sys.Fs, std.os.Libc, win.WinSys } f
                 }
                 return
             }
-            let listed = try { std.sys.Fs.list(p)? } catch { _ => [] }
+            let listed = try { std.sys.Fs.list(p)? } catch { std.sys.IoError { .. } => [] }
             if a.is_directory && listed.len() == 0 {
                 try { std.os.rmdir(p)? } catch {
                     _ => fail op("cannot remove empty directory ${p}")
@@ -377,3 +376,5 @@ pub fn try_delete_directory(p: str) -> () needs { std.os.Libc, win.WinSys } {
 priv fn unique_id() -> u64 {
     std.perf.now_ns()
 }
+
+

@@ -1,0 +1,69 @@
+namespace savesbinder
+
+test "settings defaults match the original" {
+    let settings = AppSettings.default()
+    assert settings.language == "ru"
+    assert settings.confirm_actions
+    assert !settings.center_on_startup
+    assert settings.window_width == 0
+}
+
+test "settings read original pascal case json" {
+    provide { std.sys.Host, std.sys.FsSys, std.os.Libc, savesbinder.win.WinSys } {
+        let root = std.test.TempDir.with_prefix("settings")?
+        defer std.test.TempDir.close_quiet(move root)
+        let path = root.join("settings.json")?
+        std.sys.write_text(path, "{\"DbFilePath\":\"db.json\",\"ConfirmActions\":false,\"Language\":\"en\"}")?
+        let settings = AppSettings.load_or_default(path)
+        assert settings.db_file_path == "db.json"
+        assert settings.language == "en"
+        assert !settings.confirm_actions
+        assert settings.window_width == 0
+    }
+}
+
+test "settings fall back to defaults on missing or corrupt files" {
+    provide { std.sys.Host, std.sys.FsSys, std.os.Libc, savesbinder.win.WinSys } {
+        let root = std.test.TempDir.with_prefix("settings-bad")?
+        defer std.test.TempDir.close_quiet(move root)
+        let missing = root.join("missing.json")?
+        let settings = AppSettings.load_or_default(missing)
+        assert settings.confirm_actions
+        let corrupt = root.join("corrupt.json")?
+        std.sys.write_text(corrupt, "not json")?
+        let settings2 = AppSettings.load_or_default(corrupt)
+        assert settings2.language == Language.system().code()
+        assert settings2.confirm_actions
+    }
+}
+
+test "settings save round-trips" {
+    provide { std.sys.Host, std.sys.FsSys, std.os.Libc, savesbinder.win.WinSys } {
+        let root = std.test.TempDir.with_prefix("settings-save")?
+        defer std.test.TempDir.close_quiet(move root)
+        let path = root.join("settings.json")?
+        let settings = AppSettings {
+            db_file_path: "C:\\games\\links.json",
+            storage_path: "D:\\saves",
+            saves_path: "",
+            language: "en",
+            window_x: 100,
+            window_y: 200,
+            window_width: 820,
+            window_height: 680,
+            is_maximized: true,
+            confirm_actions: false,
+            center_on_startup: true,
+        }
+        settings.save(path)?
+        let loaded = AppSettings.load_or_default(path)
+        assert loaded.db_file_path == "C:\\games\\links.json"
+        assert loaded.storage_path == "D:\\saves"
+        assert loaded.language == "en"
+        assert loaded.window_x == 100
+        assert loaded.window_width == 820
+        assert loaded.is_maximized
+        assert !loaded.confirm_actions
+        assert loaded.center_on_startup
+    }
+}

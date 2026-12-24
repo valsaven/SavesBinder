@@ -62,7 +62,7 @@ test "remove_link refuses a real non-empty directory and removes an empty one" {
         let full = root.join("full")?
         std.sys.Fs.create_dir(full)?
         std.sys.write_text("${full}\\keep", "keep")?
-        let removed = try { remove_link(full)?; true } catch { _ => false }
+        let removed = try { remove_link(full)?; true } catch { OpError { .. } => false }
         assert !removed
         assert path_exists(full)?
         let empty = root.join("empty")?
@@ -74,9 +74,9 @@ test "remove_link refuses a real non-empty directory and removes an empty one" {
 
 test "validate_path rejects drive roots and protected directories" {
     provide { std.sys.Host, std.sys.FsSys, std.os.Libc, savesbinder.win.WinSys } {
-        let root_rejected = try { validate_path("C:\\")?; true } catch { _ => false }
+        let root_rejected = try { validate_path("C:\\")?; true } catch { OpError { .. } => false }
         assert !root_rejected
-        let windows_rejected = try { validate_path("c:\\Windows\\SysWOW64")?; true } catch { _ => false }
+        let windows_rejected = try { validate_path("c:\\Windows\\SysWOW64")?; true } catch { OpError { .. } => false }
         assert !windows_rejected
         validate_path("D:\\games\\saves")?
     }
@@ -87,7 +87,9 @@ test "check_write_permission accepts a writable directory" {
         let root = std.test.TempDir.with_prefix("write")?
         defer std.test.TempDir.close_quiet(move root)
         check_write_permission(root.path())?
-        let deeper_rejected = try { check_write_permission(root.join("missing\\deeper")?)?; true } catch { _ => false }
+        let deeper_rejected = try { check_write_permission(root.join("missing\\deeper")?)?; true } catch {
+            OpError { .. } | std.sys.IoError { .. } => false,
+        }
         assert !deeper_rejected
     }
 }
@@ -119,4 +121,5 @@ test "generate_unique_name appends a counter without losing the extension" {
         assert second.ends_with("game (2).dat")
     }
 }
+
 

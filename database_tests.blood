@@ -45,11 +45,11 @@ test "database rejects a non-object root and non-string fields" {
         defer std.test.TempDir.close_quiet(move root)
         let array_root = root.join("array.json")?
         std.sys.write_text(array_root, "[1, 2]")?
-        let refused = try { LinkDatabase.load(array_root)?; true } catch { _ => false }
+        let refused = try { LinkDatabase.load(array_root)?; true } catch { OpError { .. } => false }
         assert !refused
         let numeric = root.join("numeric.json")?
         std.sys.write_text(numeric, "{\"links\": [{\"target\": 4, \"link\": \"x\"}]}")?
-        let refused2 = try { LinkDatabase.load(numeric)?; true } catch { _ => false }
+        let refused2 = try { LinkDatabase.load(numeric)?; true } catch { OpError { .. } => false }
         assert !refused2
     }
 }
